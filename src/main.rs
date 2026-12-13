@@ -1,33 +1,115 @@
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod local;
+mod remote;
 mod sim;
 use cells_core::{CellSpec, Host, plan};
 use serde_json::{Value, json};
+use std::io::IsTerminal;
 use std::{env, fs, io, process::ExitCode};
 
-fn run() -> Result<Value, Value> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    if args.first().is_some_and(|arg| arg == "sim") {
-        return sim::run(&args[1..]);
+fn run() -> Result<Option<Value>, Value> {
+    let argv: Vec<_> = env::args_os().skip(1).collect();
+    let mut args = argv.as_slice();
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if let [cmd] = args {
+        if cmd == "__pilot-v1" {
+            return local::from_stdin().map(Some);
+        }
+        if cmd == "__pilot-shell-v1" {
+            return local::shell().map(|_| None);
+        }
+    }
+    let mut explicit = None;
+    let mut json_only = false;
+    while let Some(flag) = args.first() {
+        if flag == "--host" {
+            let host = args
+                .get(1)
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| json!({"error":"missing_host"}))?;
+            explicit = Some(host.to_owned());
+            args = &args[2..];
+        } else if flag == "--json" {
+            json_only = true;
+            args = &args[1..];
+        } else {
+            break;
+        }
     }
     if args.is_empty() || args[0] == "--help" || args[0] == "help" {
-        return Ok(
-            json!({"usage":"cells-ctl demo | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID | plan <cell.json|-> <fleet.json> | sim <db> ...","live_runtime":"Linux x86_64 pilot only"}),
-        );
+        return Ok(Some(
+            json!({"usage":"cells-ctl [--host SSH_ALIAS] [--json] demo [--shell] | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID","offline":"cells-ctl plan <cell.json|-> <fleet.json> | sim <db> ...","default_host":"~/.config/bitop-cells/host"}),
+        ));
     }
-    if args[0] != "plan" {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        {
-            let words = args
-                .iter()
-                .map(|s| {
-                    s.to_str()
-                        .ok_or_else(|| json!({"error":"invalid_argument"}))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            return cells_runtime::run(&words).map_err(|e| json!({"error":e.to_string()}));
+    if args[0] == "sim" || args[0] == "plan" {
+        if explicit.is_some() {
+            return Err(json!({"error":"offline_command_does_not_take_host"}));
         }
-        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-        return Err(json!({"error":"requires_linux_x86_64"}));
+        if args[0] == "sim" {
+            return sim::run(&args[1..]).map(Some);
+        }
+        return offline_plan(args).map(Some);
     }
+    let words = args
+        .iter()
+        .map(|s| {
+            s.to_str()
+                .ok_or_else(|| json!({"error":"invalid_argument"}))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let host = match explicit {
+        Some(host) => Some(host),
+        None => remote::default_host()?,
+    };
+    if words == ["demo", "--shell"] {
+        if json_only {
+            return Err(json!({"error":"shell_is_interactive"}));
+        }
+        if let Some(host) = host {
+            return remote::shell(&host).map(|_| None);
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        return local::shell().map(|_| None);
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        return Err(json!({"error":"configure_an_ssh_host"}));
+    }
+    if let Some(host) = host {
+        let interactive_demo = words == ["demo"] && !json_only && io::stdout().is_terminal();
+        if interactive_demo {
+            eprintln!("Booting a Firecracker microVM on {host} …");
+        }
+        let result = remote::request(&host, &words)?;
+        if interactive_demo {
+            let output = result["guest"]["output"]
+                .as_str()
+                .ok_or_else(|| json!({"error":"invalid_demo_reply"}))?;
+            if result["guest"]["exit_code"] != 0
+                || result["restart_persisted"] != true
+                || result["cleanup"]["state"] != "deleted"
+                || result["cleanup"]["unit_removed"] != true
+                || result["cleanup"]["disk_removed"] != true
+            {
+                return Err(json!({"error":"demo_incomplete"}));
+            }
+            let safe: String = output
+                .chars()
+                .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+                .collect();
+            println!(
+                "Guest {}\n{safe}\nRestart: file persisted on /work\nCleanup: VM and disk removed",
+                result["guest"]["id"].as_str().unwrap_or("unknown")
+            );
+            return Ok(None);
+        }
+        return Ok(Some(result));
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    return local::request(&words).map(Some);
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    Err(json!({"error":"configure_an_ssh_host","hint":"Use cells-ctl --host SSH_ALIAS demo"}))
+}
+
+fn offline_plan(args: &[std::ffi::OsString]) -> Result<Value, Value> {
     if args.len() != 3 {
         return Err(json!({"error":"usage", "usage":"cells-ctl plan <cell.json|-> <fleet.json>"}));
     }
@@ -62,7 +144,8 @@ fn read_fleet(path: &std::ffi::OsStr) -> Result<Vec<Host>, Value> {
 
 fn main() -> ExitCode {
     match run() {
-        Ok(message) => {
+        Ok(None) => ExitCode::SUCCESS,
+        Ok(Some(message)) => {
             println!("{message}");
             ExitCode::SUCCESS
         }

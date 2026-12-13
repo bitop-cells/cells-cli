@@ -5,6 +5,43 @@ Rust CLI for Bitop Cells. This repository is named **cells-cli**; the binary is
 [bitop-cells](https://github.com/bitop-cells) as sibling directories; the
 Cargo dependencies currently use paths. Run `cargo test --locked` here.
 
+## From a Mac or another SSH client
+
+Use the same source revision on both ends. Build `cells-cli` natively on each
+machine (`cargo build --release --locked`) and put `target/release/cells-ctl`
+in `~/.local/bin/` on both. Only the Linux host needs [KVM and pilot
+assets](https://github.com/bitop-cells/cells-runtime). On the client use an
+existing SSH alias for the trusted operator, with its host key already verified.
+
+```sh
+cells-ctl --host my-coder list
+cells-ctl --host my-coder demo
+```
+
+To set a default, put **one SSH alias** in `~/.config/bitop-cells/host` on
+the client. `--host` overrides it for one command. With that file in place:
+
+```sh
+cells-ctl demo             # automatic boot, guest command, restart, delete
+cells-ctl --json demo      # machine-readable result (also used when piped)
+cells-ctl demo --shell     # temporary guest command prompt
+```
+
+At `cell:/work$` try `uname -a`, `echo hello > message`, `cat message`, then
+`exit` to delete the guest. Each line runs in a fresh BusyBox shell in `/work`;
+files remain across commands, but `cd` and shell variables do not. This is
+not a PTY. The guest has no network and can run for at most 15 minutes per
+boot. Exit normally rather than killing SSH. On a connection failure, check
+`cells-ctl list` before retrying and delete only the intended ID.
+
+All live commands below also work from the client. `plan` and `sim` always
+stay local. With no default host, Linux x86-64 uses the local runtime; other
+platforms require an explicit target. There is no automatic failover. OpenSSH
+uses a fixed remote entry point with host key checking and no agent, X11 or port
+forwarding. Arguments are passed on stdin, not interpolated into a remote shell.
+This is operator access, not a new authorization boundary. Do not share the
+operator's SSH credentials with agents.
+
 ## Standalone pilot: real microVM
 
 Requires a [prepared Linux x86-64 host](https://github.com/bitop-cells/cells-runtime).
