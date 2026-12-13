@@ -10,7 +10,7 @@ name = "cells-ctl"
 path = "src/main.rs"
 
 [dependencies]
-cells-core = { path = "../cells-core" }
+cells-core = { path = "../cells-core", features = ["link"] }
 cells-controller = { path = "../cells-controller" }
 serde_json = "1"
 

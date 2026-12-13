@@ -5,7 +5,16 @@ Rust CLI for Bitop Cells. This repository is named **cells-cli**; the binary is
 [bitop-cells](https://github.com/bitop-cells) as sibling directories; the
 Cargo dependencies currently use paths. Run `cargo test --locked` here.
 
-## Managed fleet
+## Controller mode (current pilot)
+
+With an enrolled identity and `~/.config/bitop-cells/link/enabled`, all live
+commands, including `demo`, go to the [private controller](https://github.com/bitop-cells/cells-docs/blob/main/CONTROL-PLANE.md).
+The controller enforces mutual TLS 1.3 and hybrid X25519MLKEM768. The CLI
+will not fall back to SSH if this fails. `--host` then selects a registered
+identity, not a network address. Try `cells-ctl hosts | jq` and
+`cells-ctl demo --image ubuntu --shell`. Use a single controller per fleet.
+
+## Managed fleet (legacy SSH configuration)
 
 With the [agents](https://github.com/bitop-cells/cells-agent) installed, add one
 verified SSH alias per line to `~/.config/bitop-cells/fleet` (lowercase names

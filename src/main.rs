@@ -39,7 +39,7 @@ fn run() -> Result<Option<Value>, Value> {
     }
     if args.is_empty() || args[0] == "--help" || args[0] == "help" {
         return Ok(Some(
-            json!({"usage":"cells-ctl [--host SSH_ALIAS] [--json] demo [--shell] | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID","managed":"demo --image ubuntu [--shell] | shell ID | hosts | capacity | host inspect|drain|resume HOST | create NAME [OPTIONS] | run NAME [OPTIONS] | image list | snapshot ID NAME | snapshot list | --host HOST snapshot delete NAME | --host HOST clone SNAP NAME | fetch ID PORT","options":"--class nano|micro|small|medium|large --cpu N --memory 1Gi --disk 4Gi --ttl SECONDS --image busybox|ubuntu --network none|private","offline":"cells-ctl plan <cell.json|-> <fleet.json> | sim <db> ...","default_host":"~/.config/bitop-cells/host"}),
+            json!({"usage":"cells-ctl [--host HOST] [--json] demo [--shell] | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID","managed":"demo --image ubuntu [--shell] | shell ID | hosts | capacity | host inspect|drain|resume HOST | create NAME [OPTIONS] | run NAME [OPTIONS] | image list | snapshot ID NAME | snapshot list | --host HOST snapshot delete NAME | --host HOST clone SNAP NAME | fetch ID PORT","options":"--class nano|micro|small|medium|large --cpu N --memory 1Gi --disk 4Gi --ttl SECONDS --image busybox|ubuntu --network none|private","offline":"cells-ctl plan <cell.json|-> <fleet.json> | sim <db> ...","default_host":"~/.config/bitop-cells/host"}),
         ));
     }
     if args[0] == "sim" || args[0] == "plan" {
@@ -58,7 +58,15 @@ fn run() -> Result<Option<Value>, Value> {
                 .ok_or_else(|| json!({"error":"invalid_argument"}))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let linked = fleet::linked()?;
     match words.as_slice() {
+        ["demo"] | ["demo", "--shell"] if linked => {
+            return fleet::demo(explicit.as_deref(), "busybox", words.len() == 2, json_only);
+        }
+        ["create"] if linked => {
+            let name = format!("cell-{}", std::process::id());
+            return fleet::route(&["create", &name], explicit.as_deref());
+        }
         ["demo", "--image", image] => {
             return fleet::demo(explicit.as_deref(), image, false, json_only);
         }
@@ -73,6 +81,11 @@ fn run() -> Result<Option<Value>, Value> {
     }
     if let Some(result) = fleet::route(&words, explicit.as_deref())? {
         return Ok(Some(result));
+    }
+    if linked {
+        return Err(
+            json!({"error":"unsupported controller command or legacy ID; SSH fallback disabled"}),
+        );
     }
     let host = match explicit {
         Some(host) => Some(host),
