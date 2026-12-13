@@ -14,6 +14,16 @@ will not fall back to SSH if this fails. `--host` then selects a registered
 identity, not a network address. Try `cells-ctl hosts | jq` and
 `cells-ctl demo --image ubuntu --shell`. Use a single controller per fleet.
 
+## Development environments (controller mode)
+
+`cells-ctl terminal ID` opens a real guest PTY (Ctrl-] disconnects).
+Use upload ID LOCAL NAME, download ID NAME LOCAL and export ID NAME for
+verified /work transfers. Capture a stopped Cell with image capture ID LABEL
+and create an independent stopped copy with template FILE NAME. For limits
+and examples see [development](https://github.com/bitop-cells/cells-docs/blob/main/DEVELOPMENT.md).
+The opt-in dev-smoke.py test needs a dedicated empty pilot and an interactive
+terminal driver; it fetches and verifies a signed Ubuntu archive index.
+
 ## Managed fleet (legacy SSH configuration)
 
 With the [agents](https://github.com/bitop-cells/cells-agent) installed, add one
