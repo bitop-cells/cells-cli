@@ -37,3 +37,29 @@ fn malformed_spec_does_not_echo_input() {
     assert_eq!(data["error"], "invalid_cell_json");
     assert!(!data.to_string().contains("never-echo"));
 }
+
+#[test]
+fn documented_example_matches_the_wire_contract() {
+    let mut request: serde_json::Value =
+        serde_json::from_str(include_str!("../../cells-core/examples/cell.json")).unwrap();
+    request["resources"]["scratch_gib"] = 61.into();
+    let out = plan(&request.to_string());
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    let actual: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        actual,
+        serde_json::json!({
+            "status":"unschedulable",
+            "plan":{
+                "cell":request,
+                "proposed_host":null,
+                "evaluations":[
+                    {"host":"coder-01","reasons":["insufficient_memory","insufficient_scratch"]},
+                    {"host":"coder-02","reasons":["insufficient_scratch"]},
+                    {"host":"coder-03","reasons":["unsupported_isolation"]}
+                ]
+            }
+        })
+    );
+}
