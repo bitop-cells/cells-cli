@@ -51,7 +51,17 @@ pub fn route(args: &[&str], explicit: Option<&str>) -> Result<Option<Value>> {
     let managed = matches!(
         args,
         [
-            "hosts" | "capacity" | "run" | "snapshot" | "image" | "host" | "clone" | "fetch",
+            "overview"
+                | "events"
+                | "request"
+                | "hosts"
+                | "capacity"
+                | "run"
+                | "snapshot"
+                | "image"
+                | "host"
+                | "clone"
+                | "fetch",
             ..
         ] | ["create", _, ..]
     ) || args.get(1).is_some_and(|id| id.starts_with("c-"));
@@ -63,10 +73,39 @@ pub fn route(args: &[&str], explicit: Option<&str>) -> Result<Option<Value>> {
     if config_dir.join("enabled").try_exists().map_err(error)? {
         let mut conn = cells_core::link::connect(&config_dir)
             .map_err(|_| error("controller unavailable or identity check failed; no fallback"))?;
-        cells_core::link::send(&mut conn, &(explicit, args)).map_err(error)?;
+        let mut request = Vec::new();
+        let mut token = String::new();
+        if config_dir.join("v2").try_exists().map_err(error)?
+            && !matches!(
+                args,
+                [
+                    "hosts"
+                        | "capacity"
+                        | "list"
+                        | "status"
+                        | "stats"
+                        | "image"
+                        | "overview"
+                        | "events"
+                        | "request",
+                    ..
+                ] | ["host", "inspect", _]
+                    | ["snapshot", "list"]
+            )
+        {
+            use std::io::Read;
+            let mut bytes = [0u8; 16];
+            fs::File::open("/dev/urandom")
+                .and_then(|mut f| f.read_exact(&mut bytes))
+                .map_err(error)?;
+            token = format!("{:032x}", u128::from_be_bytes(bytes));
+            request.extend(["request", token.as_str()]);
+        }
+        request.extend_from_slice(args);
+        cells_core::link::send(&mut conn, &(explicit, request)).map_err(error)?;
         let reply: std::result::Result<Value, Value> =
             cells_core::link::read(&mut conn, cells_core::link::MAX_FRAME)
-                .map_err(|_| error("controller session lost; check list before retrying"))?;
+                .map_err(|_| json!({"error":"controller session lost; check list and events before retrying","request_id":token}))?;
         return reply.map(Some);
     }
     let hosts = config()?;
