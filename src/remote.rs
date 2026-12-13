@@ -51,12 +51,22 @@ fn transport_error(host: &str) -> Value {
 }
 
 pub fn request(host: &str, args: &[&str]) -> Result<Value, Value> {
+    send(host, args, false)
+}
+pub fn agent(host: &str, args: &[&str]) -> Result<Value, Value> {
+    send(host, args, true)
+}
+fn send(host: &str, args: &[&str], agent: bool) -> Result<Value, Value> {
     let body = serde_json::to_vec(args).map_err(|_| json!({"error":"invalid_request"}))?;
     if body.len() > 8192 {
         return Err(json!({"error":"request_too_large"}));
     }
     let mut child = ssh(host)?
-        .arg(r#"exec "$HOME/.local/bin/cells-ctl" __pilot-v1"#)
+        .arg(if agent {
+            r#"exec "$HOME/.local/bin/cells-agent" call"#
+        } else {
+            r#"exec "$HOME/.local/bin/cells-ctl" __pilot-v1"#
+        })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

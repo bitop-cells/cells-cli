@@ -57,6 +57,8 @@ name = "cells-runtime"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "cells-core",
+ "serde",
  "serde_json",
 ]
 

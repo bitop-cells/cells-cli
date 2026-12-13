@@ -5,6 +5,28 @@ Rust CLI for Bitop Cells. This repository is named **cells-cli**; the binary is
 [bitop-cells](https://github.com/bitop-cells) as sibling directories; the
 Cargo dependencies currently use paths. Run `cargo test --locked` here.
 
+## Managed fleet
+
+With the [agents](https://github.com/bitop-cells/cells-agent) installed, add one
+verified SSH alias per line to `~/.config/bitop-cells/fleet` (lowercase names
+with digits and hyphens). The first alias wins exact ties. Use one operator
+Mac; keep its placement database local. This is distinct from the single-slot
+demo and offline simulator below.
+
+```sh
+cells-ctl hosts
+cells-ctl demo --image ubuntu --shell  # exit deletes the temporary guest
+id=$(cells-ctl run dev-01 --image ubuntu --class small --ttl 1800 | jq -er .id)
+cells-ctl shell "$id"                  # exit leaves this named Cell running
+cells-ctl stats "$id"
+cells-ctl delete "$id"
+```
+
+See [FLEET.md](https://github.com/bitop-cells/cells-docs/blob/main/FLEET.md)
+for resources, network testing, snapshots and limitations. The opt-in
+`python3 tests/fleet-smoke.py` requires three empty test hosts and temporarily
+drains one. Do not run it on a shared production fleet.
+
 ## From a Mac or another SSH client
 
 Use the same source revision on both ends. Build `cells-cli` natively on each
