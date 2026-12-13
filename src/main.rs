@@ -1,3 +1,4 @@
+mod dev;
 mod fleet;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod local;
@@ -39,7 +40,7 @@ fn run() -> Result<Option<Value>, Value> {
     }
     if args.is_empty() || args[0] == "--help" || args[0] == "help" {
         return Ok(Some(
-            json!({"usage":"cells-ctl [--host HOST] [--json] demo [--shell] | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID","managed":"overview | events [AFTER_SEQ] | operation HEX_ID | request HEX_ID OP ... | demo --image ubuntu [--shell] | shell ID | hosts | capacity | host inspect|drain|resume HOST | create NAME [OPTIONS] | run NAME [OPTIONS] | image list | snapshot ID NAME | snapshot list | --host HOST snapshot delete NAME | --host HOST clone SNAP NAME | fetch ID PORT","options":"--class nano|micro|small|medium|large --cpu N --memory 1Gi --disk 4Gi --ttl SECONDS --image busybox|ubuntu --network none|private --region R --zone Z --pool P --arch A --trust T","offline":"cells-ctl plan <cell.json|-> <fleet.json> | sim <db> ...","default_host":"~/.config/bitop-cells/host"}),
+            json!({"usage":"cells-ctl [--host HOST] [--json] demo [--shell] | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID","development":"terminal ID | upload ID LOCAL NAME | download ID NAME LOCAL | export ID NAME | image capture ID LABEL | image custom | --host OWNER image delete LABEL | template JSON NAME","managed":"overview | events [AFTER_SEQ] | operation HEX_ID | request HEX_ID OP ... | demo --image ubuntu [--shell] | shell ID | hosts | capacity | host inspect|drain|resume HOST | create NAME [OPTIONS] | run NAME [OPTIONS] | image list | snapshot ID NAME | snapshot list | --host HOST snapshot delete NAME | --host HOST clone SNAP NAME | fetch ID PORT","options":"--class nano|micro|small|medium|large --cpu N --memory 1Gi --disk 4Gi --ttl SECONDS --image busybox|ubuntu --network none|private|packages --region R --zone Z --pool P --arch A --trust T","offline":"cells-ctl plan <cell.json|-> <fleet.json> | sim <db> ...","default_host":"~/.config/bitop-cells/host"}),
         ));
     }
     if args[0] == "sim" || args[0] == "plan" {
@@ -60,6 +61,18 @@ fn run() -> Result<Option<Value>, Value> {
         .collect::<Result<Vec<_>, _>>()?;
     let linked = fleet::linked()?;
     match words.as_slice() {
+        [
+            "upload" | "download" | "export" | "template" | "terminal",
+            ..,
+        ]
+        | ["image", "capture" | "delete" | "custom", ..]
+            if linked =>
+        {
+            if json_only && words[0] == "terminal" {
+                return Err(json!({"error":"terminal is interactive"}));
+            }
+            return dev::run(&words, explicit.as_deref());
+        }
         ["demo"] | ["demo", "--shell"] if linked => {
             return fleet::demo(explicit.as_deref(), "busybox", words.len() == 2, json_only);
         }

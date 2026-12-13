@@ -133,7 +133,7 @@ pub fn route(args: &[&str], explicit: Option<&str>) -> Result<Option<Value>> {
     .map(Some)
 }
 
-fn call(args: &[&str], target: Option<&str>) -> Result<Value> {
+pub(crate) fn call(args: &[&str], target: Option<&str>) -> Result<Value> {
     route(args, target)?.ok_or_else(|| error("managed request required"))
 }
 

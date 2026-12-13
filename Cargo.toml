@@ -13,6 +13,8 @@ path = "src/main.rs"
 cells-core = { path = "../cells-core", features = ["link"] }
 cells-controller = { path = "../cells-controller" }
 serde_json = "1"
+base64 = "0.22"
+sha2 = "0.10"
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 cells-runtime = { path = "../cells-runtime" }
