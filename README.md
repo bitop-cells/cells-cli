@@ -112,6 +112,17 @@ One short, trusted shell command per exec (1–1024 bytes, 10-second timeout,
 `exit_code` are in the JSON result; CLI success means the response arrived,
 not that the guest command succeeded.
 
+## PostgreSQL controller (link/v2)
+
+Use `cells-ctl overview` to inspect hosts, inventory and recent operations.
+Check inventory_error before treating cells as complete. Filter run/create by
+--region, --zone, --pool, --arch or --trust. Use the labels in hosts; failed
+matches never fall back to another site. Use `ID@generation` for conditional
+commands. For scripts, generate a unique 32-character lowercase hexadecimal
+request ID and persist it before `cells-ctl request ID run NAME`. A second
+use is rejected. Inspect `cells-ctl operation ID`, `cells-ctl events [AFTER_SEQ]`
+and inventory before retrying any uncertain result.
+
 ## Offline planner and SQLite simulator
 
 These commands need no KVM, daemon or credentials. From this repository:
