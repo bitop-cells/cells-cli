@@ -11,14 +11,22 @@ cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for repo in cells-cli cells-core cells-controller cells-runtime; do
-    revision=$(git -C "../$repo" rev-parse --verify HEAD)
+    git_cmd=(git --no-replace-objects -C "../$repo")
+    revision=$("${git_cmd[@]}" rev-parse --verify HEAD)
     echo "$repo $revision" >> "$out/commits"
     mkdir "$work/$repo"
     # Cargo resolves sibling manifests even with optional dependencies off.
-    git -C "../$repo" archive "$revision" Cargo.toml Cargo.lock src | tar xf - -C "$work/$repo"
+    # Use exact blobs, without checkout filters or export substitutions.
+    "${git_cmd[@]}" ls-tree -r "$revision" -- Cargo.toml Cargo.lock src |
+        while read -r mode kind oid file; do
+            [[ "$kind" == blob && "$mode" =~ ^100(644|755)$ ]]
+            [[ "$file" =~ ^(Cargo[.](toml|lock)|src/([[:alnum:]_-]+/)*[[:alnum:]_.-]+)$ ]]
+            mkdir -p "$work/$repo/$(dirname "$file")"
+            "${git_cmd[@]}" cat-file blob "$oid" > "$work/$repo/$file"
+        done
 done
 builder=rust@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7
-docker run --rm --pull=never --platform linux/amd64 --network none \
+docker run --rm --user "$(id -u):$(id -g)" --pull=never --platform linux/amd64 --network none \
     --read-only --cap-drop ALL --security-opt=no-new-privileges \
     --tmpfs /tmp:rw,exec,size=1200m --mount "type=bind,src=$work,dst=/src,readonly" \
     --mount "type=bind,src=$registry,dst=/registry,readonly" \
@@ -29,7 +37,7 @@ docker run --rm --pull=never --platform linux/amd64 --network none \
     -w /src/cells-cli "$builder" sh -ec '
         mkdir -p /tmp/cargo/registry
         cp -r /registry/index /registry/cache /tmp/cargo/registry/
-        cargo build --frozen --release --no-default-features --target x86_64-unknown-linux-gnu
+        cargo build --frozen --release --no-default-features --target x86_64-unknown-linux-gnu >&2
         binary=/tmp/target/x86_64-unknown-linux-gnu/release/cells-ctl
         readelf -l "$binary" > /tmp/headers
         if grep -q INTERP /tmp/headers; then exit 1; fi
