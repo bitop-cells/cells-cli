@@ -52,6 +52,7 @@ pub fn route(args: &[&str], explicit: Option<&str>) -> Result<Option<Value>> {
         args,
         [
             "overview"
+                | "operation"
                 | "events"
                 | "request"
                 | "hosts"
@@ -86,6 +87,7 @@ pub fn route(args: &[&str], explicit: Option<&str>) -> Result<Option<Value>> {
                         | "stats"
                         | "image"
                         | "overview"
+                        | "operation"
                         | "events"
                         | "request",
                     ..
@@ -102,10 +104,14 @@ pub fn route(args: &[&str], explicit: Option<&str>) -> Result<Option<Value>> {
             request.extend(["request", token.as_str()]);
         }
         request.extend_from_slice(args);
-        cells_core::link::send(&mut conn, &(explicit, request)).map_err(error)?;
+        let key = match args {
+            ["request", key, ..] => *key,
+            _ => token.as_str(),
+        };
+        let lost = |_: io::Error| json!({"error":"controller session lost; check list and events before retrying","request_id":key});
+        cells_core::link::send(&mut conn, &(explicit, request)).map_err(lost)?;
         let reply: std::result::Result<Value, Value> =
-            cells_core::link::read(&mut conn, cells_core::link::MAX_FRAME)
-                .map_err(|_| json!({"error":"controller session lost; check list and events before retrying","request_id":token}))?;
+            cells_core::link::read(&mut conn, cells_core::link::MAX_FRAME).map_err(lost)?;
         return reply.map(Some);
     }
     let hosts = config()?;
