@@ -5,7 +5,7 @@ use std::process::Command;
 fn explicit_delete_restores_the_initial_inventory() {
     let tmp = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| -> Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_cells"))
+        let out = Command::new(env!("CARGO_BIN_EXE_cells-ctl"))
             .arg("sim")
             .arg(tmp.path().join("cells.db"))
             .args(args)

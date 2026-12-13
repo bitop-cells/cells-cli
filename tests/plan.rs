@@ -2,7 +2,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 fn plan(request: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cells"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cells-ctl"))
         .args(["plan", "-", "../cells-core/examples/fleet.json"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

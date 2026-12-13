@@ -6,13 +6,16 @@ publish = false
 repository = "https://github.com/bitop-cells/cells-cli"
 
 [[bin]]
-name = "cells"
+name = "cells-ctl"
 path = "src/main.rs"
 
 [dependencies]
 cells-core = { path = "../cells-core" }
 cells-controller = { path = "../cells-controller" }
 serde_json = "1"
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+cells-runtime = { path = "../cells-runtime" }
 
 [dev-dependencies]
 tempfile = "3"

@@ -7,7 +7,7 @@ use std::{
 };
 
 fn usage() -> Value {
-    json!({"error":"usage","usage":"cells sim <db> init <fleet> | create <key> <cell|-> | get <id> | stop|start|delete <id> <generation> | capacity | offline|online <host>"})
+    json!({"error":"usage","usage":"cells-ctl sim <db> init <fleet> | create <key> <cell|-> | get <id> | stop|start|delete <id> <generation> | capacity | offline|online <host>"})
 }
 
 fn error(e: Error) -> Value {

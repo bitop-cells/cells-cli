@@ -1,44 +1,72 @@
-# cells-cli
+# cells-ctl
 
-The Rust client for Bitop Cells. Check out [cells-core](https://github.com/bitop-cells/cells-core)
-and [cells-controller](https://github.com/bitop-cells/cells-controller) beside
-this repository. Both are local Cargo dependencies. No daemon or credentials
-are needed.
+Rust CLI for Bitop Cells. This repository is named **cells-cli**; the binary is
+**cells-ctl**. Clone cells-core, cells-controller and cells-runtime from
+[bitop-cells](https://github.com/bitop-cells) as sibling directories; the
+Cargo dependencies currently use paths. Run `cargo test --locked` here.
+
+## Standalone pilot: real microVM
+
+Requires a [prepared Linux x86-64 host](https://github.com/bitop-cells/cells-runtime).
+Run as the trusted operator, not as root. The pilot does not use the controller.
+On the prepared host, run:
 
 ```sh
-cargo test --locked
-cargo run --quiet --locked -- plan ../cells-core/examples/cell.json ../cells-core/examples/fleet.json
-cargo run --quiet --locked -- plan - ../cells-core/examples/fleet.json < ../cells-core/examples/cell.json
+cells-ctl demo | jq
+cells-ctl list
 ```
 
-`cells plan <cell.json|-> <fleet.json>` performs a local simulation only.
-A valid request returns one JSON object on stdout and exits 0, including
-when the status is `unschedulable`. Check `plan.proposed_host` and the per-host
-`plan.evaluations` rather than parsing text. Bad input or usage returns a JSON
-error on stderr and exits 2.
+The demo refuses an occupied slot, boots Linux, writes a proof in
+`/work`, restarts the VM, reads the proof and deletes its own Cell.
+Expect `restart_persisted: true`, `cleanup.state: "deleted"` and an empty list.
+An interrupted demo may require manual deletion.
 
-## Try the lifecycle locally
+For a hands-on session, run these commands **instead of** the demo:
 
-The simulator uses SQLite and synthetic hosts. No real VM is created. This
-example uses jq to extract the ID from a fresh allocation (generation 1).
+```sh
+id=$(cells-ctl create | jq -er .id)
+cells-ctl start "$id"
+cells-ctl exec "$id" 'uname -a; df -h /work; echo hello > greeting'
+cells-ctl stats "$id"
+cells-ctl stop "$id"
+cells-ctl status "$id"
+cells-ctl start "$id"
+cells-ctl exec "$id" 'cat greeting'
+cells-ctl delete "$id"
+cells-ctl list
+```
+
+Only `/work` survives a stop. Delete is destructive, requires the full ID,
+and works for running and stopped Cells. A 15-minute per-boot safety stop
+does **not** delete a manual Cell. Use `list` to recover its ID. No networking.
+One short, trusted shell command per exec (1–1024 bytes, 10-second timeout,
+64 KiB response limit including framing). The guest's combined output and
+`exit_code` are in the JSON result; CLI success means the response arrived,
+not that the guest command succeeded.
+
+## Offline planner and SQLite simulator
+
+These commands need no KVM, daemon or credentials. From this repository:
 
 ```sh
 cargo build --locked
+./target/debug/cells-ctl plan ../cells-core/examples/cell.json ../cells-core/examples/fleet.json
 db="$(mktemp -d)/fleet.sqlite"
-cells() { ./target/debug/cells sim "$db" "$@"; }
-cells init ../cells-core/examples/fleet.json
-cells capacity
-id=$(cells create run-1 ../cells-core/examples/cell.json | jq -r .cell.id)
-cells stop "$id" 1       # compute returned; disks remain
-cells start "$id" 1      # now generation 2, same deadline
-cells offline coder-02
-cells delete "$id" 2     # deleting, host cannot verify teardown yet
-cells online coder-02
-cells get "$id"          # deleted, reservation is zero
-cells capacity           # original capacity restored
+sim() { ./target/debug/cells-ctl sim "$db" "$@"; }
+sim init ../cells-core/examples/fleet.json
+sim capacity
+id=$(sim create run-1 ../cells-core/examples/cell.json | jq -er .cell.id)
+sim stop "$id" 1
+sim start "$id" 1
+sim offline coder-02
+sim delete "$id" 2
+sim online coder-02
+sim get "$id"
+sim capacity
 ```
 
-A successful delete request can return `deleting`. Check `cell.state` for
-`deleted` before reporting reclamation. Expiration follows the same path on
-the next simulator command, even for stopped Cells. Use a new create key to
-request another Cell; replaying an old key does not resurrect a deleted one.
+A simulated delete can return `deleting` until the host reconnects. Simulated
+expiry runs on the next command. A create retry replays the original record.
+The offline planner also accepts `-` for the request on stdin and exits 0
+for a valid but unschedulable plan. Check the JSON status; bad input and
+host failures return JSON errors on stderr and exit 2.

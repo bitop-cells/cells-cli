@@ -8,8 +8,28 @@ fn run() -> Result<Value, Value> {
     if args.first().is_some_and(|arg| arg == "sim") {
         return sim::run(&args[1..]);
     }
-    if args.len() != 3 || args[0] != "plan" {
-        return Err(json!({"error":"usage", "usage":"cells plan <cell.json|-> <fleet.json>"}));
+    if args.is_empty() || args[0] == "--help" || args[0] == "help" {
+        return Ok(
+            json!({"usage":"cells-ctl demo | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID | plan <cell.json|-> <fleet.json> | sim <db> ...","live_runtime":"Linux x86_64 pilot only"}),
+        );
+    }
+    if args[0] != "plan" {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            let words = args
+                .iter()
+                .map(|s| {
+                    s.to_str()
+                        .ok_or_else(|| json!({"error":"invalid_argument"}))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            return cells_runtime::run(&words).map_err(|e| json!({"error":e.to_string()}));
+        }
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+        return Err(json!({"error":"requires_linux_x86_64"}));
+    }
+    if args.len() != 3 {
+        return Err(json!({"error":"usage", "usage":"cells-ctl plan <cell.json|-> <fleet.json>"}));
     }
     let cell = read_cell(&args[1])?;
     let hosts = read_fleet(&args[2])?;
