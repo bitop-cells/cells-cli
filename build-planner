@@ -25,11 +25,13 @@ for repo in cells-cli cells-core cells-controller cells-runtime; do
             "${git_cmd[@]}" cat-file blob "$oid" > "$work/$repo/$file"
         done
 done
+mkdir "$work/output"
 builder=rust@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7
 docker run --rm --user "$(id -u):$(id -g)" --pull=never --platform linux/amd64 --network none \
     --read-only --cap-drop ALL --security-opt=no-new-privileges \
     --tmpfs /tmp:rw,exec,size=1200m --mount "type=bind,src=$work,dst=/src,readonly" \
     --mount "type=bind,src=$registry,dst=/registry,readonly" \
+    --mount "type=bind,src=$work/output,dst=/output" \
     -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR=/tmp/target \
     -e CARGO_PROFILE_RELEASE_LTO=true -e CARGO_PROFILE_RELEASE_STRIP=true \
     -e CARGO_PROFILE_RELEASE_PANIC=abort -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
@@ -41,9 +43,10 @@ docker run --rm --user "$(id -u):$(id -g)" --pull=never --platform linux/amd64 -
         binary=/tmp/target/x86_64-unknown-linux-gnu/release/cells-ctl
         readelf -l "$binary" > /tmp/headers
         if grep -q INTERP /tmp/headers; then exit 1; fi
-        cat "$binary"
-    ' > "$out/binary.tmp"
-chmod 500 "$out/binary.tmp"
-mv "$out/binary.tmp" "$out/cells-ctl"
+        cp "$binary" /output/cells-ctl
+        sha256sum /output/cells-ctl
+    '
+test -f "$work/output/cells-ctl" && test ! -L "$work/output/cells-ctl" || exit 1
+chmod 500 "$work/output/cells-ctl"
+mv "$work/output/cells-ctl" "$out/cells-ctl"
 cat "$out/commits"
-shasum -a 256 "$out/cells-ctl"
