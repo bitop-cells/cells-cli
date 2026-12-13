@@ -7,5 +7,7 @@ for dep in cells-core cells-controller cells-runtime; do
 done
 cargo fmt --check
 cargo test --locked --quiet
+cargo test --locked --quiet --no-default-features --test plan
 [[ ${1:-full} == full ]] || exit 0
 cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets --no-default-features -- -D warnings

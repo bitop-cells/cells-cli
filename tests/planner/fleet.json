@@ -1,0 +1,20 @@
+[
+  {
+    "id": "coder-01",
+    "accepting": true,
+    "supports": ["container", "microvm"],
+    "available": { "vcpu": 2, "memory_mib": 3072, "scratch_gib": 40 }
+  },
+  {
+    "id": "coder-02",
+    "accepting": true,
+    "supports": ["container", "microvm"],
+    "available": { "vcpu": 2, "memory_mib": 6144, "scratch_gib": 60 }
+  },
+  {
+    "id": "coder-03",
+    "accepting": true,
+    "supports": ["container"],
+    "available": { "vcpu": 3, "memory_mib": 8192, "scratch_gib": 80 }
+  }
+]

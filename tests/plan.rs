@@ -63,3 +63,59 @@ fn documented_example_matches_the_wire_contract() {
         })
     );
 }
+
+#[cfg(not(feature = "management"))]
+#[test]
+fn planner_binary_refuses_every_other_route() {
+    for args in [
+        &["sim", "unused.db", "capacity"][..],
+        &["--host", "unused", "plan"],
+        &["--json", "hosts"],
+        &["demo"],
+        &["__pilot-v1"],
+        &["__pilot-shell-v1"],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_cells-ctl"))
+            .args(args)
+            .env_clear()
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+        assert_eq!(error["error"], "planner_only");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn guest_script_matches_this_build_and_preserves_a_prior_result() {
+    use std::{fs, os::unix::fs::symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    symlink(env!("CARGO_BIN_EXE_cells-ctl"), project.join("app")).unwrap();
+    symlink(
+        std::env::current_dir().unwrap().join("tests"),
+        project.join("tests"),
+    )
+    .unwrap();
+    let verify = || {
+        Command::new("sh")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/verify-planner.sh"))
+            .current_dir(&project)
+            .output()
+            .unwrap()
+    };
+    let result = verify();
+    assert!(result.status.success(), "{result:?}");
+    let output = tmp.path().join("plan.json");
+    assert_eq!(
+        fs::read(&output).unwrap(),
+        include_bytes!("planner/expected.json")
+    );
+    fs::remove_dir_all(project.join("results")).unwrap();
+    fs::write(&output, "preserve me").unwrap();
+    assert!(!verify().status.success());
+    assert_eq!(fs::read(output).unwrap(), b"preserve me");
+}

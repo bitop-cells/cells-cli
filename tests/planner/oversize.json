@@ -1,0 +1,6 @@
+{
+  "name": "gateway-integration",
+  "isolation": "microvm",
+  "resources": { "vcpu": 2, "memory_mib": 4096, "scratch_gib": 61 },
+  "lease_seconds": 7200
+}

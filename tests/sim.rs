@@ -1,3 +1,5 @@
+#![cfg(feature = "management")]
+
 use serde_json::Value;
 use std::process::Command;
 

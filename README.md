@@ -159,3 +159,24 @@ expiry runs on the next command. A create retry replays the original record.
 The offline planner also accepts `-` for the request on stdin and exits 0
 for a valid but unschedulable plan. Check the JSON status; bad input and
 host failures return JSON errors on stderr and exit 2.
+
+## Planner-only guest build
+
+Use `cargo build --locked --no-default-features` for a planner without
+management commands, the simulator, SSH, KVM or controller clients. The
+standard CLI still enables all commands. Both builds use the same
+`plan` function. Run `./check` to exercise the same placement cases on both.
+
+For a reviewed project, run `./build-planner /path/to/cargo/registry /private/new-build`
+from this checkout. Use the local Linux amd64 Rust 1.98.1 image pinned in
+the script and a prefilled crates.io registry for this lockfile. The script
+reads each sibling at HEAD, ignores uncommitted edits and builds with the
+network disabled. Inspect the recorded revisions. Only cells-cli and
+cells-core supply product code in this build. Cargo resolves manifests
+for the disabled controller and runtime dependencies.
+
+Use the [planner verifier](https://github.com/bitop-cells/cells-mcp#offline-planner)
+to package the signed Linux binary with `verify-planner.sh` and the five
+committed JSON fixtures. It runs simulated inventory through the real
+planner inside the guest. A passing task returns `plan.json` after checking
+placement, an unschedulable request and rejection of invalid input.

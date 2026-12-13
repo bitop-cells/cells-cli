@@ -1,14 +1,35 @@
+#[cfg(feature = "management")]
 mod dev;
+#[cfg(feature = "management")]
 mod fleet;
+#[cfg(feature = "management")]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod local;
+#[cfg(feature = "management")]
 mod remote;
+#[cfg(feature = "management")]
 mod sim;
 use cells_core::{CellSpec, Host, plan};
 use serde_json::{Value, json};
+#[cfg(feature = "management")]
 use std::io::IsTerminal;
 use std::{env, fs, io, process::ExitCode};
 
+// The guest build shares the production planner but has no host or transport code.
+#[cfg(not(feature = "management"))]
+fn run() -> Result<Option<Value>, Value> {
+    let argv: Vec<_> = env::args_os().skip(1).collect();
+    let args = match argv.split_first() {
+        Some((flag, rest)) if flag == "--json" => rest,
+        _ => &argv,
+    };
+    if args.first().is_some_and(|arg| arg == "plan") {
+        return offline_plan(args).map(Some);
+    }
+    Err(json!({"error":"planner_only", "usage":"cells-ctl plan <cell.json|-> <fleet.json>"}))
+}
+
+#[cfg(feature = "management")]
 fn run() -> Result<Option<Value>, Value> {
     let argv: Vec<_> = env::args_os().skip(1).collect();
     let mut args = argv.as_slice();

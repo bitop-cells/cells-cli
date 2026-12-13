@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Build only committed sources in an offline Linux/amd64 builder.
+set -euo pipefail
+umask 077
+[[ $# == 2 ]] || { echo 'usage: ./build-planner CACHED_CARGO_REGISTRY NEW_DIRECTORY' >&2; exit 2; }
+registry=$(cd "$1" && pwd -P)
+[[ -d "$registry/cache" && -d "$registry/index" ]] || exit 2
+mkdir "$2"
+out=$(cd "$2" && pwd -P)
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for repo in cells-cli cells-core cells-controller cells-runtime; do
+    revision=$(git -C "../$repo" rev-parse --verify HEAD)
+    echo "$repo $revision" >> "$out/commits"
+    mkdir "$work/$repo"
+    # Cargo resolves sibling manifests even with optional dependencies off.
+    git -C "../$repo" archive "$revision" Cargo.toml Cargo.lock src | tar xf - -C "$work/$repo"
+done
+builder=rust@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7
+docker run --rm --pull=never --platform linux/amd64 --network none \
+    --read-only --cap-drop ALL --security-opt=no-new-privileges \
+    --tmpfs /tmp:rw,exec,size=1200m --mount "type=bind,src=$work,dst=/src,readonly" \
+    --mount "type=bind,src=$registry,dst=/registry,readonly" \
+    -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR=/tmp/target \
+    -e CARGO_PROFILE_RELEASE_LTO=true -e CARGO_PROFILE_RELEASE_STRIP=true \
+    -e CARGO_PROFILE_RELEASE_PANIC=abort -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+    -e CARGO_PROFILE_RELEASE_OPT_LEVEL=s -e 'RUSTFLAGS=-C target-feature=+crt-static' \
+    -w /src/cells-cli "$builder" sh -ec '
+        mkdir -p /tmp/cargo/registry
+        cp -r /registry/index /registry/cache /tmp/cargo/registry/
+        cargo build --frozen --release --no-default-features --target x86_64-unknown-linux-gnu
+        binary=/tmp/target/x86_64-unknown-linux-gnu/release/cells-ctl
+        readelf -l "$binary" > /tmp/headers
+        if grep -q INTERP /tmp/headers; then exit 1; fi
+        cat "$binary"
+    ' > "$out/binary.tmp"
+chmod 500 "$out/binary.tmp"
+mv "$out/binary.tmp" "$out/cells-ctl"
+cat "$out/commits"
+shasum -a 256 "$out/cells-ctl"
