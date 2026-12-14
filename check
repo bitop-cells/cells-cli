@@ -5,6 +5,7 @@ case "${1:-full}" in fast|full) ;; *) echo 'usage: ./check [fast|full]' >&2; exi
 for dep in cells-core cells-controller cells-runtime; do
   [[ -f "../$dep/Cargo.toml" ]] || { echo "Missing sibling ../$dep" >&2; exit 1; }
 done
+python3 -B tests/project_network.py
 cargo fmt --check
 cargo test --locked --quiet
 cargo test --locked --quiet --no-default-features --test plan

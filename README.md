@@ -245,3 +245,56 @@ Run `python3 -B tests/app_preview.py` and
 `cargo test --locked --bin cells-ctl preview::app:: -- --include-ignored`
 with Playwright Chromium installed to check interactivity and shutdown.
 These fixtures use inline test content and never contact the fleet.
+
+## Temporary project networks
+
+This source-only operator pilot connects existing private AMD64 Cells on
+the two designated lab workers. It needs a trusted Mac with the v2 operator
+CLI, pinned SSH host keys, Unix socket forwarding and worker administration
+rights. Workers need Python 3.11 or later and systemd. Keep these privileges
+away from the coding agent. Use only disposable Cells and synthetic data.
+
+For a three-tier project, set the variables below to full Cell IDs with
+their current generation, for example `c-…@1`. Each allowed edge fixes a
+source, destination and TCP port. Omitted edges have no listener.
+
+```sh
+python3 -B tools/cells_network/run.py --ctl "$CLI" --project shop \
+  --cell "web=$WEB" --cell "api=$API" --cell "db=$DB" \
+  --allow web:api:8000 --allow api:db:5432 --seconds 180 --private-only
+```
+
+Use `192.0.2.1` as the guest DNS server. The web Cell can resolve
+`api.shop.cells.internal` and connect to port 8000. The API can resolve
+`db.shop.cells.internal` and connect to port 5432. Each answer points at
+the caller's own isolated gateway with a zero TTL. The listener enforces
+the destination even if the guest skips DNS. The application must listen
+on its guest interface and provide its own authentication.
+
+The helper accepts up to four Cells, one incoming and one outgoing edge per
+Cell, and ports 1024 through 65535 except 3128. Traffic crosses the Mac
+over two SSH connections. The trusted operator can observe the stream.
+There is no public listener. The helper leaves guest configuration alone.
+
+Omitting `--private-only` also starts a CONNECT proxy. Set
+`https_proxy=http://192.0.2.1:3128` inside the guest and provide a trusted
+public CA bundle. The proxy accepts DNS names on port 443, rejects protected
+names and nonpublic IPv4 answers, and connects to a checked numeric address.
+Use repeatable `--block IPV4` for sensitive public addresses. Guest clients
+must verify TLS. This proxy cannot enforce an application protocol within
+the tunnel or block data transfers to arbitrary public services. It adds no
+default route. Existing MCP sandbox and task policies stay unchanged.
+
+Keep the command running. Ctrl-C withdraws the network and leaves the Cells
+intact. The deadline is the earlier of the requested 30–600 seconds and
+the first Cell expiry. Workers check the local VM and shut down on a stale
+heartbeat after 18 seconds. A lost controller or SSH connection stops
+renewal. The short-lived keeper removes temporary state even after a
+disconnect. Check worker cleanup if the command exits abnormally.
+
+`./check` exercises policy and lifetime rules offline. The separate
+`tests/project_live.py` requires explicit `--live`, an empty pilot,
+`--ctl` with the verified CLI, `--ca` with a public PEM bundle, and
+Playwright with Chromium. It launches three ten-minute Cells, downloads
+Ubuntu packages, removes proxy access, tests the private application in
+an offline browser, withdraws the links and checks deletion receipts.
