@@ -7,7 +7,7 @@ fn running() -> Value {
 #[test]
 fn request_scope() {
     let valid = "GET /secret HTTP/1.1\r\nHost: 127.0.0.1:1234\r\nSec-Fetch-Site: none\r\nSec-Fetch-Mode: navigate\r\nUser-Agent: Browser\r\n\r\n";
-    let check = |r: &str| authorized(r, "127.0.0.1:1234", "secret");
+    let check = |r: &str| authorized(r, "127.0.0.1:1234", Auth::Link("secret"));
     assert!(check(valid));
     assert!(!check(&valid.replace("Host: 127.0.0.1:1234\r\n", "")));
     assert!(check(&valid.replace(
@@ -260,6 +260,95 @@ fn failures_are_private_and_consume_the_link() {
         let mut r = String::new();
         socket.read_to_string(&mut r).unwrap();
         assert_eq!(r, DENIED);
+        assert!(TcpStream::connect(addr).is_err());
+    }
+}
+
+#[test]
+fn forward_accepts_only_an_authenticated_root_read() {
+    let check = |r: &str| authorized(r, "127.0.0.1:4011", Auth::Bearer("correct"));
+    let head = "GET / HTTP/1.1\r\nHost: 127.0.0.1:4011\r\nAuthorization: Bearer correct\r\nAccept: */*\r\n\r\n";
+    assert!(check(head));
+    for (from, to) in [
+        ("correct", "wrong"),
+        ("Bearer ", "Basic "),
+        ("GET ", "HEAD "),
+        ("GET / ", "GET /correct "),
+        ("GET / ", "GET /?secret "),
+        ("4011", "4012"),
+        ("127.0.0.1", "localhost"),
+        ("Accept: */*", "Origin: null"),
+        ("Accept: */*", "Cookie: private"),
+        ("Accept: */*", "Sec-Fetch-Mode: navigate"),
+        ("Accept: */*", "Transfer-Encoding: chunked"),
+        ("Accept: */*", "Connection: upgrade\r\nUpgrade: websocket"),
+        ("Accept: */*", "Content-Length: 0"),
+        ("Accept: */*", "Authorization: Bearer correct"),
+        ("Authorization: Bearer correct\r\n", ""),
+    ] {
+        assert!(!check(&head.replace(from, to)), "{from} -> {to}");
+    }
+    assert!(!check(&head.repeat(2)));
+}
+
+#[test]
+fn forward_spends_exact_budget_and_rechecks_every_generation() {
+    for revoke in [false, true] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let target = Target::read(ID, 3001, &running()).unwrap();
+        let worker = thread::spawn(move || {
+            let until = Deadline::new(Duration::from_secs(4));
+            let mut calls = 0;
+            let mut reads = 0;
+            let result = relay(listener, Auth::Bearer("testtoken"), until, 2, || {
+                calls += 1;
+                target.fetch(
+                    |a| {
+                        assert_eq!(a[1], format!("{ID}@1"));
+                        if a[0] == "status" {
+                            let mut meta = running();
+                            meta["expires_at"] = json!(target.expires);
+                            if revoke && calls == 2 {
+                                meta["generation"] = json!(2);
+                            }
+                            return Ok(meta);
+                        }
+                        assert_eq!(a, ["fetch", &target.reference, "3001"]);
+                        reads += 1;
+                        Ok(json!({"id":ID,"body":format!("sample {reads}")}))
+                    },
+                    until,
+                )
+            });
+            assert_eq!(calls, 2);
+            assert_eq!(reads, if revoke { 1 } else { 2 });
+            assert_eq!(result.is_err(), revoke);
+        });
+        let get = |token: &str| {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                stream,
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\n\r\n"
+            )
+            .unwrap();
+            let mut body = String::new();
+            stream.read_to_string(&mut body).unwrap();
+            body
+        };
+        assert!(get("wrong").starts_with("HTTP/1.1 403"));
+        assert!(get("testtoken").ends_with("sample 1"));
+        let second = get("testtoken");
+        if revoke {
+            assert!(second.starts_with("HTTP/1.1 403"));
+            assert!(!second.contains("sample"));
+        } else {
+            assert!(second.ends_with("sample 2"));
+        }
+        worker.join().unwrap();
         assert!(TcpStream::connect(addr).is_err());
     }
 }

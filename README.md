@@ -218,3 +218,30 @@ supplies a fictional response in place of the controller fetch. A request
 with a cookie gets a 403. A clean browser context displays the literal
 script and image markup without executing it or requesting an image.
 Opening the link again fails. This check uses no Cell or fleet identity.
+
+## Bounded HTTP reads and interactive previews
+
+Both commands require the same operator connection, full Cell ID, running
+private generation and port range as the text preview. Each fetch checks
+the Cell before and after the read. The shorter of 60 seconds and the
+remaining lease bounds the entire session.
+
+- `cells-ctl forward ID 3000 3` accepts up to three authenticated
+  `GET /` requests on random IPv4 loopback. Choose 1 through 8 reads.
+  With `--json`, the first line includes `url`, `token`, `cell`, `port`,
+  `requests` and `seconds`. Send the token as a Bearer credential to
+  that URL only. Keep it out of shell arguments and logs. A failed guest
+  fetch ends the session. There is no arbitrary TCP or header forwarding.
+- `cells-ctl preview-app ID 3000` opens one reviewed HTML response
+  (up to 64 KiB) inside a fresh offline Chromium window. Inline scripts
+  and styles can run. Keep the document self-contained. Never enter
+  credentials or open untrusted code. The viewer requires Python 3 with
+  Playwright, Chrome on macOS or sandboxed Chromium on Linux. It opens
+  no listener and provides no JSON mode. Once delivered, the local
+  document stays visible until the window closes or the deadline passes,
+  even if the Cell stops.
+
+Run `python3 -B tests/app_preview.py` and
+`cargo test --locked --bin cells-ctl preview::app:: -- --include-ignored`
+with Playwright Chromium installed to check interactivity and shutdown.
+These fixtures use inline test content and never contact the fleet.

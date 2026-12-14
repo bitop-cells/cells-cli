@@ -20,6 +20,12 @@ fn no_controller_means_no_preview_or_ssh_fallback() {
         for args in [
             vec!["preview", id, "8080"],
             vec!["preview", id, "80"],
+            vec!["forward", id, "3001", "2"],
+            vec!["forward", id, "3001", "0"],
+            vec!["forward", id, "3001", "9"],
+            vec!["forward", id, "1023", "1"],
+            vec!["--host", "test", "forward", id, "3001", "1"],
+            vec!["preview-app", id, "3001"],
             vec!["--host", "test", "preview", id, "8080"],
             vec!["preview", "unknown", "8080"],
         ] {
@@ -32,7 +38,7 @@ fn no_controller_means_no_preview_or_ssh_fallback() {
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
             let err: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-            if args == ["preview", id, "8080"] {
+            if args == ["preview", id, "8080"] || args == ["forward", id, "3001", "2"] {
                 assert_eq!(
                     err["error"],
                     match marker {

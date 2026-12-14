@@ -63,7 +63,7 @@ fn run() -> Result<Option<Value>, Value> {
     }
     if args.is_empty() || args[0] == "--help" || args[0] == "help" {
         return Ok(Some(
-            json!({"usage":"cells-ctl [--host HOST] [--json] demo [--shell] | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID","development":"terminal ID | upload ID LOCAL NAME | download ID NAME LOCAL | export ID NAME | image capture ID LABEL | image custom | --host OWNER image delete LABEL | template JSON NAME","managed":"overview | events [AFTER_SEQ] | operation HEX_ID | request HEX_ID OP ... | demo --image ubuntu [--shell] | shell ID | hosts | capacity | host inspect|drain|resume HOST | create NAME [OPTIONS] | run NAME [OPTIONS] | image list | snapshot ID NAME | snapshot list | --host HOST snapshot delete NAME | --host HOST clone SNAP NAME | fetch ID PORT | preview ID PORT","options":"--class nano|micro|small|medium|large --cpu N --memory 1Gi --disk 4Gi --ttl SECONDS --image busybox|ubuntu --network none|private|packages --region R --zone Z --pool P --arch A --trust T","offline":"cells-ctl plan <cell.json|-> <fleet.json> | sim <db> ...","default_host":"~/.config/bitop-cells/host"}),
+            json!({"usage":"cells-ctl [--host HOST] [--json] demo [--shell] | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID","development":"terminal ID | upload ID LOCAL NAME | download ID NAME LOCAL | export ID NAME | image capture ID LABEL | image custom | --host OWNER image delete LABEL | template JSON NAME","managed":"overview | events [AFTER_SEQ] | operation HEX_ID | request HEX_ID OP ... | demo --image ubuntu [--shell] | shell ID | hosts | capacity | host inspect|drain|resume HOST | create NAME [OPTIONS] | run NAME [OPTIONS] | image list | snapshot ID NAME | snapshot list | --host HOST snapshot delete NAME | --host HOST clone SNAP NAME | fetch ID PORT | preview ID PORT | preview-app ID PORT | forward ID PORT COUNT","options":"--class nano|micro|small|medium|large --cpu N --memory 1Gi --disk 4Gi --ttl SECONDS --image busybox|ubuntu --network none|private|packages --region R --zone Z --pool P --arch A --trust T","offline":"cells-ctl plan <cell.json|-> <fleet.json> | sim <db> ...","default_host":"~/.config/bitop-cells/host"}),
         ));
     }
     if args[0] == "sim" || args[0] == "plan" {
@@ -82,6 +82,18 @@ fn run() -> Result<Option<Value>, Value> {
                 .ok_or_else(|| json!({"error":"invalid_argument"}))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if matches!(words[0], "preview-app" | "forward") {
+        return match words.as_slice() {
+            ["preview-app", id, port] if explicit.is_none() && !json_only => {
+                preview::open_app(id, port).map(|()| None)
+            }
+            ["forward", id, port, count] if explicit.is_none() => {
+                preview::forward(id, port, count, json_only).map(|()| None)
+            }
+            ["preview-app", ..] => Err(json!({"error":"usage: cells-ctl preview-app ID PORT"})),
+            _ => Err(json!({"error":"usage: cells-ctl [--json] forward ID PORT COUNT (1-8)"})),
+        };
+    }
     if words[0] == "preview" {
         return match words.as_slice() {
             [_, id, port] if explicit.is_none() => preview::run(id, port, json_only).map(|()| None),

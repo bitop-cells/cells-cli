@@ -22,14 +22,14 @@ jobs:
       - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
         with:
           repository: bitop-cells/cells-core
-          ref: fbe4081f460fa779449c2cf8c0c0601d1cb17b1b
+          ref: 805579c4ef655a318c9575c9e460503bbb46e20a
           token: ${{ secrets.CELLS_READ_TOKEN }}
           path: cells-core
           persist-credentials: false
       - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
         with:
           repository: bitop-cells/cells-controller
-          ref: 60d46c9beafec96be0332ade5a48152a5ac6f2ec
+          ref: c7cd935348f43aa69656f6ec500db6314dbeb921
           token: ${{ secrets.CELLS_READ_TOKEN }}
           path: cells-controller
           persist-credentials: false
