@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
         with:
           repository: bitop-cells/cells-controller
-          ref: 0848b6876f2022fca31d674209e3e04688d0500a
+          ref: 397fadf6d99518011b7db9c1b8950492f60177f0
           token: ${{ secrets.CELLS_READ_TOKEN }}
           path: cells-controller
           persist-credentials: false
