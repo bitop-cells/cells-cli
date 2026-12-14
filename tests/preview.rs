@@ -5,10 +5,17 @@ fn no_controller_means_no_preview_or_ssh_fallback() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join(".config/bitop-cells/link");
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.parent().unwrap().join("host"), "invalid alias").unwrap();
+    std::fs::write(dir.parent().unwrap().join("fleet"), "invalid alias").unwrap();
     let id = "c-0123456789abcdef0123456789abcdef";
-    for marker in ["", "v2", "enabled"] {
+    for marker in ["", "v2", "enabled", "both"] {
         if !marker.is_empty() {
-            std::fs::write(dir.join(marker), "").unwrap();
+            if marker == "both" {
+                std::fs::write(dir.join("enabled"), "").unwrap();
+                std::fs::write(dir.join("v2"), "").unwrap();
+            } else {
+                std::fs::write(dir.join(marker), "").unwrap();
+            }
         }
         for args in [
             vec!["preview", id, "8080"],
@@ -25,9 +32,20 @@ fn no_controller_means_no_preview_or_ssh_fallback() {
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
             let err: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-            assert!(err["error"].is_string());
+            if args == ["preview", id, "8080"] {
+                assert_eq!(
+                    err["error"],
+                    match marker {
+                        "v2" => "controller link disabled",
+                        "both" => "controller unavailable or identity check failed; no fallback",
+                        _ => "v2 controller required",
+                    }
+                );
+            } else {
+                assert!(err["error"].is_string());
+            }
         }
-        if !marker.is_empty() {
+        if !marker.is_empty() && marker != "both" {
             std::fs::remove_file(dir.join(marker)).unwrap();
         }
     }

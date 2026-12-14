@@ -23,6 +23,32 @@ fn epoch() -> u64 {
 const EXPIRED: &str = "preview expired or Cell no longer available";
 const DENIED: &str = "HTTP/1.1 403 Forbidden\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nReferrer-Policy: no-referrer\r\nContent-Length: 63\r\n\r\nPreview unavailable. For a fresh link, rerun cells-ctl preview.";
 
+// A laptop can suspend the monotonic clock. A wall-clock adjustment
+// must not lengthen the original budget either.
+#[derive(Clone, Copy)]
+struct Deadline {
+    mono: Instant,
+    wall: SystemTime,
+}
+impl Deadline {
+    fn new(duration: Duration) -> Self {
+        Self {
+            mono: Instant::now() + duration,
+            wall: SystemTime::now() + duration,
+        }
+    }
+    fn left(self) -> Duration {
+        self.mono.saturating_duration_since(Instant::now()).min(
+            self.wall
+                .duration_since(SystemTime::now())
+                .unwrap_or_default(),
+        )
+    }
+    fn expired(self) -> bool {
+        self.left().is_zero()
+    }
+}
+
 #[derive(PartialEq, Debug)]
 struct Target {
     id: String,
@@ -52,20 +78,26 @@ impl Target {
     fn fetch(
         &self,
         mut call: impl FnMut(&[&str]) -> Result<Value>,
-        until: Instant,
+        until: Deadline,
     ) -> Result<String> {
         let current = |meta: Value| {
-            if Instant::now() >= until || *self != Self::read(&self.id, self.port, &meta)? {
+            if until.expired() || *self != Self::read(&self.id, self.port, &meta)? {
                 return Err(error(EXPIRED));
             }
             Ok(())
         };
+        if until.expired() {
+            return Err(error(EXPIRED));
+        }
         current(call(&["status", &self.reference])?)?;
         let response = call(&["fetch", &self.reference, &self.port.to_string()])?;
         let body = response["body"]
             .as_str()
             .filter(|b| b.len() <= 65_536 && response["id"] == self.id)
             .ok_or_else(|| error("preview response refused"))?;
+        if until.expired() {
+            return Err(error(EXPIRED));
+        }
         current(call(&["status", &self.reference])?)?;
         Ok(body.to_owned())
     }
@@ -92,6 +124,8 @@ fn authorized(request: &str, host: &str, token: &str) -> bool {
         }
         match key.to_ascii_lowercase().as_str() {
             "host" if !seen && value.trim() == host => seen = true,
+            "sec-fetch-user" if value.trim() == "?1" => {}
+            "sec-fetch-dest" if value.trim() == "document" => {}
             "sec-fetch-site" if value.trim() == "none" => {}
             "sec-fetch-mode" if value.trim() == "navigate" => {}
             "accept"
@@ -104,8 +138,6 @@ fn authorized(request: &str, host: &str, token: &str) -> bool {
             | "priority"
             | "upgrade-insecure-requests"
             | "dnt"
-            | "sec-fetch-user"
-            | "sec-fetch-dest"
             | "sec-gpc" => {}
             k if k.starts_with("sec-ch-") => {}
             _ => return false,
@@ -113,12 +145,12 @@ fn authorized(request: &str, host: &str, token: &str) -> bool {
     }
     seen
 }
-fn request(s: &mut TcpStream, host: &str, token: &str, until: Instant) -> io::Result<bool> {
-    let until = until.min(Instant::now() + Duration::from_millis(750));
+fn request(s: &mut TcpStream, host: &str, token: &str, until: Deadline) -> io::Result<bool> {
+    let until = Deadline::new(until.left().min(Duration::from_millis(750)));
     let mut data = [0u8; 8192];
     let mut used = 0;
-    while used < data.len() && Instant::now() < until {
-        s.set_read_timeout(Some(until.saturating_duration_since(Instant::now())))?;
+    while used < data.len() && !until.expired() {
+        s.set_read_timeout(Some(until.left()))?;
         let n = s.read(&mut data[used..])?;
         if n == 0 {
             break;
@@ -133,13 +165,13 @@ fn request(s: &mut TcpStream, host: &str, token: &str, until: Instant) -> io::Re
 fn serve(
     listener: TcpListener,
     token: &str,
-    until: Instant,
+    until: Deadline,
     fetch: impl FnOnce() -> Result<String>,
 ) -> Result<()> {
     let host = listener.local_addr().map_err(local)?.to_string();
     listener.set_nonblocking(true).map_err(local)?;
     let mut remaining = 24;
-    while Instant::now() < until && remaining > 0 {
+    while !until.expired() && remaining > 0 {
         let (mut stream, peer) = match listener.accept() {
             Ok(pair) => pair,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -155,7 +187,7 @@ fn serve(
             .map_err(local)?;
         if peer.ip() != Ipv4Addr::LOCALHOST
             || !request(&mut stream, &host, token, until).unwrap_or(false)
-            || Instant::now() >= until
+            || until.expired()
         {
             let _ = stream.write_all(DENIED.as_bytes());
             continue;
@@ -163,10 +195,10 @@ fn serve(
         drop(listener);
         // A slow controller cannot keep the browser connection or preview alive.
         let body = match fetch() {
-            Ok(body) if Instant::now() < until => body,
-            _ => {
+            Ok(body) if !until.expired() => body,
+            outcome => {
                 let _ = stream.write_all(DENIED.as_bytes());
-                return Err(error(EXPIRED));
+                return Err(outcome.err().unwrap_or_else(|| error(EXPIRED)));
             }
         };
         let response = format!(
@@ -174,7 +206,22 @@ fn serve(
             body.len(),
             body
         );
-        return stream.write_all(response.as_bytes()).map_err(local);
+        let mut data = response.as_bytes();
+        while !data.is_empty() {
+            let left = until.left();
+            if left.is_zero() {
+                return Err(error(EXPIRED));
+            }
+            stream
+                .set_write_timeout(Some(left.min(Duration::from_secs(1))))
+                .map_err(local)?;
+            let sent = stream.write(data).map_err(local)?;
+            if sent == 0 {
+                return Err(error("preview disconnected"));
+            }
+            data = &data[sent..];
+        }
+        return Ok(());
     }
     Err(error(EXPIRED))
 }
@@ -197,7 +244,7 @@ pub fn run(id: &str, port: &str, json_only: bool) -> Result<()> {
     if timeout < 2 {
         return Err(error(EXPIRED));
     }
-    let until = Instant::now() + Duration::from_secs(timeout);
+    let until = Deadline::new(Duration::from_secs(timeout));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(local)?;
     let mut bytes = [0; 16];
     File::open("/dev/urandom")
@@ -222,17 +269,25 @@ pub fn run(id: &str, port: &str, json_only: bool) -> Result<()> {
 }
 
 fn bounded(
-    until: Instant,
+    until: Deadline,
     fetch: impl FnOnce() -> Result<String> + Send + 'static,
 ) -> Result<String> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
-        if Instant::now() < until {
+        if !until.expired() {
             let _ = tx.send(fetch());
         }
     });
-    rx.recv_timeout(until.saturating_duration_since(Instant::now()))
-        .map_err(|_| error(EXPIRED))?
+    loop {
+        if until.expired() {
+            return Err(error(EXPIRED));
+        }
+        match rx.recv_timeout(until.left().min(Duration::from_millis(250))) {
+            Ok(result) if !until.expired() => return result,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            _ => return Err(error(EXPIRED)),
+        }
+    }
 }
 
 #[cfg(test)]

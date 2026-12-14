@@ -9,6 +9,11 @@ fn request_scope() {
     let valid = "GET /secret HTTP/1.1\r\nHost: 127.0.0.1:1234\r\nSec-Fetch-Site: none\r\nSec-Fetch-Mode: navigate\r\nUser-Agent: Browser\r\n\r\n";
     let check = |r: &str| authorized(r, "127.0.0.1:1234", "secret");
     assert!(check(valid));
+    assert!(!check(&valid.replace("Host: 127.0.0.1:1234\r\n", "")));
+    assert!(check(&valid.replace(
+        "User-Agent: Browser",
+        "Sec-Fetch-User: ?1\r\nSec-Fetch-Dest: document"
+    )));
     for bad in [
         "Origin: null",
         "Referer: http://example.org",
@@ -22,6 +27,11 @@ fn request_scope() {
         "X-Forwarded-Host: example.org",
         " Connection: close",
         "Purpose: prefetch",
+        "Sec-Purpose: prefetch",
+        "Sec-Fetch-User: ?0",
+        "Sec-Fetch-Dest: iframe",
+        "Sec-Fetch-Dest: object",
+        "Sec-Fetch-Dest: script",
     ] {
         assert!(!check(&valid.replace("User-Agent: Browser", bad)));
     }
@@ -68,7 +78,7 @@ fn generation_and_state_checked_on_both_sides() {
                     }
                     Ok(meta.clone())
                 },
-                Instant::now() + Duration::from_secs(3),
+                Deadline::new(Duration::from_secs(3)),
             );
             assert_eq!(n, position);
             assert_eq!(result.unwrap_err(), error(EXPIRED));
@@ -87,7 +97,7 @@ fn generation_and_state_checked_on_both_sides() {
                     } else {
                         meta.clone()
                     }),
-                    Instant::now() + Duration::from_secs(2)
+                    Deadline::new(Duration::from_secs(2))
                 )
                 .is_err()
         );
@@ -101,7 +111,7 @@ fn one_use_only_and_no_authority_for_rejected_requests() {
         serve(
             listener,
             "secret",
-            Instant::now() + Duration::from_secs(5),
+            Deadline::new(Duration::from_secs(5)),
             || {
                 assert!(TcpStream::connect(addr).is_err());
                 Ok("<html>untrusted</html>".into())
@@ -139,7 +149,13 @@ fn expired_preview_never_fetches() {
     let addr = listener.local_addr().unwrap();
     let _client = TcpStream::connect(addr).unwrap();
     assert_eq!(
-        serve(listener, "secret", Instant::now(), || panic!()).unwrap_err(),
+        serve(
+            listener,
+            "secret",
+            Deadline::new(Duration::ZERO),
+            || panic!()
+        )
+        .unwrap_err(),
         error(EXPIRED)
     );
     assert!(TcpStream::connect(addr).is_err());
@@ -148,10 +164,57 @@ fn expired_preview_never_fetches() {
 #[test]
 fn slow_controller_cannot_return_a_late_response() {
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let result = bounded(Instant::now() + Duration::from_millis(40), move || {
+    let result = bounded(Deadline::new(Duration::from_millis(40)), move || {
         let _ = rx.recv_timeout(Duration::from_secs(1));
         Ok("too late".to_string())
     });
     drop(tx);
     assert_eq!(result, Err(error(EXPIRED)));
+}
+
+#[test]
+fn sleep_cannot_extend_a_link() {
+    let deadline = Deadline {
+        mono: Instant::now() + Duration::from_secs(60),
+        wall: UNIX_EPOCH,
+    };
+    assert!(deadline.expired());
+    let target = Target::read(ID, 8080, &running()).unwrap();
+    assert_eq!(target.fetch(|_| panic!(), deadline), Err(error(EXPIRED)));
+}
+
+#[test]
+fn failures_are_private_and_consume_the_link() {
+    for timeout in [true, false] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reason = if timeout {
+            error(EXPIRED)
+        } else {
+            json!({"error":"connection lost","request_id":"private"})
+        };
+        let expected = reason.clone();
+        let mut socket = TcpStream::connect(addr).unwrap();
+        write!(socket, "GET /secret HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+        let result = serve(
+            listener,
+            "secret",
+            Deadline::new(Duration::from_secs(2)),
+            || {
+                if timeout {
+                    bounded(Deadline::new(Duration::from_millis(15)), || {
+                        thread::sleep(Duration::from_millis(50));
+                        Ok("unavailable".into())
+                    })
+                } else {
+                    Err(reason)
+                }
+            },
+        );
+        assert_eq!(result, Err(expected));
+        let mut r = String::new();
+        socket.read_to_string(&mut r).unwrap();
+        assert_eq!(r, DENIED);
+        assert!(TcpStream::connect(addr).is_err());
+    }
 }
