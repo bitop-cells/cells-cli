@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
         with:
           repository: bitop-cells/cells-controller
-          ref: 860033f99b6348394c2f0e982e59572dc0720f49
+          ref: 2210ccb1d05781221bf4cc24e8e5bbb70658194e
           ssh-key: ${{ secrets.CELLS_CONTROLLER_READ_KEY }}
           path: cells-controller
           persist-credentials: false
