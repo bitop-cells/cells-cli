@@ -202,3 +202,19 @@ created. Press Ctrl-C to end a waiting preview.
 With `--json`, read the first line for `url`, `cell`, `port` and `seconds`.
 Keep the process running until the request completes. Exit code 2 means
 the preview failed or timed out.
+
+### Check the preview with Chromium
+
+With Python Playwright and its Chromium browser already installed, run
+this optional test from the CLI checkout. Confirm the output reports
+one passing test.
+
+```sh
+cargo test --offline --locked --bin cells-ctl preview::tests::chromium_one_use_text_preview -- --ignored --exact
+```
+
+The test starts the CLI preview listener on a random loopback port and
+supplies a fictional response in place of the controller fetch. A request
+with a cookie gets a 403. A clean browser context displays the literal
+script and image markup without executing it or requesting an image.
+Opening the link again fails. This check uses no Cell or fleet identity.

@@ -143,6 +143,51 @@ fn one_use_only_and_no_authority_for_rejected_requests() {
     assert!(r.ends_with("\r\n\r\n<html>untrusted</html>"));
     assert!(TcpStream::connect(addr).is_err());
 }
+
+#[test]
+#[ignore = "requires Python Playwright and Chromium"]
+fn chromium_one_use_text_preview() {
+    use std::process::{Command, Stdio};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")
+        .unwrap()
+        .read_exact(&mut bytes)
+        .unwrap();
+    let token = format!("{:032x}", u128::from_be_bytes(bytes));
+    let body = "<script>window.ran = true</script><img src='/unexpected'>✓";
+    // Never pass the one-time link on a command line or record it in test output.
+    let mut browser = Command::new("python3")
+        .args(["-B", "tests/preview_browser.py"])
+        .env_remove("DEBUG")
+        .env_remove("PWDEBUG")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        browser.stdin.take().unwrap(),
+        "{}",
+        json!({"port": addr.port(), "token": token, "body": body})
+    )
+    .unwrap();
+    let mut calls = 0;
+    let result = serve(
+        listener,
+        &token,
+        Deadline::new(Duration::from_secs(20)),
+        || {
+            calls += 1;
+            Ok(body.into())
+        },
+    );
+    assert!(browser.wait().unwrap().success());
+    result.unwrap();
+    assert_eq!(calls, 1);
+    assert!(TcpStream::connect(addr).is_err());
+}
+
 #[test]
 fn expired_preview_never_fetches() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
