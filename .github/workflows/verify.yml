@@ -31,14 +31,14 @@ jobs:
       - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
         with:
           repository: bitop-cells/cells-controller
-          ref: 2210ccb1d05781221bf4cc24e8e5bbb70658194e
+          ref: 2e16e5e8b8747b3bce2590a12b13689d9c5cd596
           ssh-key: ${{ secrets.CELLS_CONTROLLER_READ_KEY }}
           path: cells-controller
           persist-credentials: false
       - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
         with:
           repository: bitop-cells/cells-runtime
-          ref: dac0c2d02813cca4086dff84abacc125eead34f5
+          ref: ad80010ab1ca0a9c57a61ce35817189a6676ce42
           ssh-key: ${{ secrets.CELLS_RUNTIME_READ_KEY }}
           path: cells-runtime
           persist-credentials: false
