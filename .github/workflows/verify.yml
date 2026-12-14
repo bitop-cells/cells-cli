@@ -22,21 +22,21 @@ jobs:
       - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
         with:
           repository: bitop-cells/cells-core
-          ref: 204977c63d4e4270fe18a8d99b98c72f701c03d6
+          ref: fbe4081f460fa779449c2cf8c0c0601d1cb17b1b
           token: ${{ secrets.CELLS_READ_TOKEN }}
           path: cells-core
           persist-credentials: false
       - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
         with:
           repository: bitop-cells/cells-controller
-          ref: fe10944b04f53ebc6d2107dcdc192c95e05b82c9
+          ref: 60d46c9beafec96be0332ade5a48152a5ac6f2ec
           token: ${{ secrets.CELLS_READ_TOKEN }}
           path: cells-controller
           persist-credentials: false
       - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
         with:
           repository: bitop-cells/cells-runtime
-          ref: 03df6fbda6fab57cb017b514685cb12bc0632ab6
+          ref: 4ef1b4f1cc51347fb837c30bd9c94826370d4418
           token: ${{ secrets.CELLS_READ_TOKEN }}
           path: cells-runtime
           persist-credentials: false

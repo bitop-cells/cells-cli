@@ -48,6 +48,19 @@ pub fn linked() -> Result<bool> {
 }
 
 pub fn route(args: &[&str], explicit: Option<&str>) -> Result<Option<Value>> {
+    route_mode(args, explicit, false)
+}
+
+/// Preview access must stay on the authenticated, journaled controller path
+/// even if the link configuration changes while waiting for the browser.
+pub(crate) fn preview_call(args: &[&str]) -> Result<Value> {
+    route_mode(args, None, true)?.ok_or_else(|| error("controller required"))
+}
+fn route_mode(
+    args: &[&str],
+    explicit: Option<&str>,
+    controller_only: bool,
+) -> Result<Option<Value>> {
     let managed = matches!(
         args,
         [
@@ -71,12 +84,16 @@ pub fn route(args: &[&str], explicit: Option<&str>) -> Result<Option<Value>> {
     }
     let dir = directory()?;
     let config_dir = dir.join("link");
+    let v2 = config_dir.join("v2").try_exists().map_err(error)?;
+    if controller_only && !v2 {
+        return Err(error("v2 controller required"));
+    }
     if config_dir.join("enabled").try_exists().map_err(error)? {
         let mut conn = cells_core::link::connect(&config_dir)
             .map_err(|_| error("controller unavailable or identity check failed; no fallback"))?;
         let mut request = Vec::new();
         let mut token = String::new();
-        if config_dir.join("v2").try_exists().map_err(error)?
+        if v2
             && !matches!(
                 args,
                 [
@@ -113,6 +130,9 @@ pub fn route(args: &[&str], explicit: Option<&str>) -> Result<Option<Value>> {
         let reply: std::result::Result<Value, Value> =
             cells_core::link::read(&mut conn, cells_core::link::MAX_FRAME).map_err(lost)?;
         return reply.map(Some);
+    }
+    if controller_only {
+        return Err(error("controller link disabled"));
     }
     let hosts = config()?;
     if hosts.is_empty() {

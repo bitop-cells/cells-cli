@@ -6,6 +6,8 @@ mod fleet;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod local;
 #[cfg(feature = "management")]
+mod preview;
+#[cfg(feature = "management")]
 mod remote;
 #[cfg(feature = "management")]
 mod sim;
@@ -61,7 +63,7 @@ fn run() -> Result<Option<Value>, Value> {
     }
     if args.is_empty() || args[0] == "--help" || args[0] == "help" {
         return Ok(Some(
-            json!({"usage":"cells-ctl [--host HOST] [--json] demo [--shell] | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID","development":"terminal ID | upload ID LOCAL NAME | download ID NAME LOCAL | export ID NAME | image capture ID LABEL | image custom | --host OWNER image delete LABEL | template JSON NAME","managed":"overview | events [AFTER_SEQ] | operation HEX_ID | request HEX_ID OP ... | demo --image ubuntu [--shell] | shell ID | hosts | capacity | host inspect|drain|resume HOST | create NAME [OPTIONS] | run NAME [OPTIONS] | image list | snapshot ID NAME | snapshot list | --host HOST snapshot delete NAME | --host HOST clone SNAP NAME | fetch ID PORT","options":"--class nano|micro|small|medium|large --cpu N --memory 1Gi --disk 4Gi --ttl SECONDS --image busybox|ubuntu --network none|private|packages --region R --zone Z --pool P --arch A --trust T","offline":"cells-ctl plan <cell.json|-> <fleet.json> | sim <db> ...","default_host":"~/.config/bitop-cells/host"}),
+            json!({"usage":"cells-ctl [--host HOST] [--json] demo [--shell] | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID","development":"terminal ID | upload ID LOCAL NAME | download ID NAME LOCAL | export ID NAME | image capture ID LABEL | image custom | --host OWNER image delete LABEL | template JSON NAME","managed":"overview | events [AFTER_SEQ] | operation HEX_ID | request HEX_ID OP ... | demo --image ubuntu [--shell] | shell ID | hosts | capacity | host inspect|drain|resume HOST | create NAME [OPTIONS] | run NAME [OPTIONS] | image list | snapshot ID NAME | snapshot list | --host HOST snapshot delete NAME | --host HOST clone SNAP NAME | fetch ID PORT | preview ID PORT","options":"--class nano|micro|small|medium|large --cpu N --memory 1Gi --disk 4Gi --ttl SECONDS --image busybox|ubuntu --network none|private|packages --region R --zone Z --pool P --arch A --trust T","offline":"cells-ctl plan <cell.json|-> <fleet.json> | sim <db> ...","default_host":"~/.config/bitop-cells/host"}),
         ));
     }
     if args[0] == "sim" || args[0] == "plan" {
@@ -80,6 +82,12 @@ fn run() -> Result<Option<Value>, Value> {
                 .ok_or_else(|| json!({"error":"invalid_argument"}))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if words[0] == "preview" {
+        return match words.as_slice() {
+            [_, id, port] if explicit.is_none() => preview::run(id, port, json_only).map(|()| None),
+            _ => Err(json!({"error":"usage: cells-ctl [--json] preview ID PORT"})),
+        };
+    }
     let linked = fleet::linked()?;
     match words.as_slice() {
         [

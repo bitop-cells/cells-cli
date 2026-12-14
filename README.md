@@ -180,3 +180,25 @@ to package the signed Linux binary with `verify-planner.sh` and the five
 committed JSON fixtures. It runs simulated inventory through the real
 planner inside the guest. A passing task returns `plan.json` after checking
 placement, an unschedulable request and rejection of invalid input.
+
+## One-time local text preview
+
+Run `cells-ctl preview ID 8080` with a full Cell ID and a port from 1024
+through 65535. The current operator needs the v2 controller link and a
+running private Cell. Open the printed URL directly in a clean browser
+profile on this machine. Keep it out of logs and chat. Anyone on the
+machine with the URL can use the link until it expires. A browser may
+save it in history.
+
+The CLI listens on a random IPv4 loopback port for up to 60 seconds or
+the remaining lease, whichever is shorter. It refuses cookies, credentials,
+foreign origins and embedded requests. One valid GET consumes the link,
+even if the guest fails. The controller fetches only `/` through the
+pinned Cell generation. The client checks status before and after that
+fetch. It displays up to 64 KiB as plain text, discarding upstream
+headers. HTML, scripts and subresources do not run. No public route is
+created. Press Ctrl-C to end a waiting preview.
+
+With `--json`, read the first line for `url`, `cell`, `port` and `seconds`.
+Keep the process running until the request completes. Exit code 2 means
+the preview failed or timed out.
