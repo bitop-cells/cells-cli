@@ -192,7 +192,17 @@ fn chromium_one_use_text_preview() {
 fn expired_preview_never_fetches() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let addr = listener.local_addr().unwrap();
-    let _client = TcpStream::connect(addr).unwrap();
+    let mut client = TcpStream::connect(addr).unwrap();
+    let request = format!("GET /secret HTTP/1.1\r\nHost: {addr}\r\n\r\n");
+    assert!(authorized(
+        &request,
+        &addr.to_string(),
+        Auth::Link("secret")
+    ));
+    client.write_all(request.as_bytes()).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
     assert_eq!(
         serve(
             listener,
@@ -203,7 +213,18 @@ fn expired_preview_never_fetches() {
         .unwrap_err(),
         error(EXPIRED)
     );
-    assert!(TcpStream::connect(addr).is_err());
+    // A parallel test can bind the same ephemeral port after serve returns.
+    // The queued client belongs to this exact listener and must be dropped
+    // without receiving any response bytes, even when its token is valid.
+    match client.read(&mut [0; 1]) {
+        Ok(0) => (),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+            ) => {}
+        other => panic!("expired listener retained a client or returned bytes: {other:?}"),
+    }
 }
 
 #[test]
