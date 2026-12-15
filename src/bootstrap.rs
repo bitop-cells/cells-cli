@@ -23,9 +23,10 @@ use std::{
     ffi::OsString,
     fs::{self, DirBuilder, OpenOptions},
     io::Write,
-    net::Ipv4Addr,
+    net::{Ipv4Addr, Ipv6Addr},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 use token::{DEFAULT_TOKEN_TTL_SECS, JoinToken, ParsedJoinToken, hex_encode, random_bytes};
@@ -85,9 +86,105 @@ pub struct JoinConfig {
     pub zone: String,
     pub hostname: Option<String>,
     pub wireguard_pubkey: Option<String>,
+    pub wg_endpoint: Option<String>,
+    pub public_key_b64: Option<String>,
+    pub enroll_cert: Option<PathBuf>,
+    pub enroll_key: Option<PathBuf>,
+    pub enroll_cacert: Option<PathBuf>,
+    pub enroll: bool,
     pub output: Option<PathBuf>,
     pub dry_run: bool,
     pub allow_insecure_local: bool,
+}
+
+pub trait EnrollTransport {
+    fn post_enroll(&self, cfg: &JoinConfig, server_url: &str, payload: &Value) -> Result<Value>;
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CurlEnrollTransport;
+
+fn curl_binary() -> Option<&'static str> {
+    ["/usr/bin/curl", "/bin/curl", "/usr/local/bin/curl"]
+        .into_iter()
+        .find(|&p| Path::new(p).is_file())
+}
+
+pub fn build_curl_enroll_args(cfg: &JoinConfig, server_url: &str) -> Result<Vec<OsString>> {
+    let endpoint = format!("{}/v1/admin/hosts/enroll", server_url.trim_end_matches('/'));
+    let mut args: Vec<OsString> = vec![
+        "-fsS".into(),
+        "-X".into(),
+        "POST".into(),
+        "-H".into(),
+        "Content-Type: application/json".into(),
+        "--max-time".into(),
+        "15".into(),
+        "--data-binary".into(),
+        "@-".into(),
+    ];
+    if !(cfg.allow_insecure_local && server_url.starts_with("http://")) {
+        args.push("--proto".into());
+        args.push("=https".into());
+        args.push("--tlsv1.3".into());
+    }
+    if let Some(ca) = &cfg.enroll_cacert {
+        args.push("--cacert".into());
+        args.push(ca.as_os_str().to_owned());
+    }
+    if let (Some(cert), Some(key)) = (&cfg.enroll_cert, &cfg.enroll_key) {
+        args.push("--cert".into());
+        args.push(cert.as_os_str().to_owned());
+        args.push("--key".into());
+        args.push(key.as_os_str().to_owned());
+    }
+    args.push("--".into());
+    args.push(endpoint.into());
+    Ok(args)
+}
+
+impl EnrollTransport for CurlEnrollTransport {
+    fn post_enroll(&self, cfg: &JoinConfig, server_url: &str, payload: &Value) -> Result<Value> {
+        let curl = curl_binary()
+            .ok_or_else(|| err("enroll_transport_missing", "curl binary not found on host"))?;
+        let args = build_curl_enroll_args(cfg, server_url)?;
+        let body =
+            serde_json::to_vec(payload).map_err(|e| err("serialization_error", e.to_string()))?;
+
+        let mut child = Command::new(curl)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| err("enroll_request_failed", format!("cannot spawn curl: {e}")))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(&body)
+                .map_err(|e| err("enroll_request_failed", format!("cannot write body: {e}")))?;
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| err("enroll_request_failed", format!("curl wait failed: {e}")))?;
+        if !out.status.success() {
+            let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            return Err(err(
+                "enroll_request_failed",
+                if detail.is_empty() {
+                    "enrollment HTTP request failed".to_owned()
+                } else {
+                    detail
+                },
+            ));
+        }
+        serde_json::from_slice(&out.stdout).map_err(|_| {
+            err(
+                "enroll_invalid_response",
+                "controller returned non-JSON body",
+            )
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +380,81 @@ pub fn validate_wireguard_pubkey(raw: &str) -> std::result::Result<String, Strin
         return Err("wireguard_pubkey must decode canonically to 32 bytes".into());
     }
     Ok(raw.to_owned())
+}
+
+pub fn validate_wg_endpoint(ep: &str) -> std::result::Result<String, String> {
+    if ep.len() < 3 || ep.len() > 260 || ep.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("wg_endpoint must be host:port without whitespace".into());
+    }
+    let (host, port_str) = if let Some(rest) = ep.strip_prefix('[') {
+        let (v6, port) = rest
+            .split_once("]:")
+            .ok_or_else(|| "malformed IPv6 bracket in wg_endpoint".to_string())?;
+        if v6.parse::<Ipv6Addr>().is_err() {
+            return Err("invalid IPv6 address in wg_endpoint".into());
+        }
+        (v6, port)
+    } else {
+        let (h, port) = ep
+            .rsplit_once(':')
+            .ok_or_else(|| "wg_endpoint must be formatted as host:port".to_string())?;
+        let is_v4 = h.parse::<Ipv4Addr>().is_ok_and(|ip| ip.to_string() == h);
+        let is_dns = !h.is_empty()
+            && h.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
+        if !is_v4 && !is_dns {
+            return Err("invalid host in wg_endpoint".into());
+        }
+        (h, port)
+    };
+    if host.is_empty()
+        || !port_str
+            .parse::<u16>()
+            .ok()
+            .is_some_and(|p| p > 0 && p.to_string() == port_str)
+    {
+        return Err("wg_endpoint port must be 1..=65535".into());
+    }
+    Ok(ep.to_owned())
+}
+
+pub fn validate_public_key_b64(raw: &str) -> std::result::Result<String, String> {
+    if raw.is_empty() || raw.len() > 4096 || raw.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("public_key_b64 must be non-empty base64 (<= 4096 bytes)".into());
+    }
+    let decoded = B64_STD
+        .decode(raw)
+        .map_err(|_| "public_key_b64 is not valid standard base64".to_string())?;
+    if decoded.is_empty() {
+        return Err("public_key_b64 decoded to empty bytes".into());
+    }
+    Ok(raw.to_owned())
+}
+
+pub fn is_dynamic_join_token(raw: &str) -> bool {
+    let Some(hex) = raw.strip_prefix("cells_jt_v1.") else {
+        return false;
+    };
+    hex.len() == 64
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+fn validate_cert_file_arg(path: &Path, flag: &str) -> Result<()> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| err("invalid_argument", format!("{flag} must be valid UTF-8")))?;
+    if raw.is_empty()
+        || raw.contains('\0')
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(err(
+            "invalid_argument",
+            format!("{flag} must be a valid path without parent traversal"),
+        ));
+    }
+    Ok(())
 }
 
 const FORBIDDEN_DIRS: &[&str] = &[
@@ -666,7 +838,7 @@ pub fn execute_init(cfg: &InitConfig, now: u64) -> Result<Value> {
 }
 
 pub fn parse_join_args(args: &[OsString]) -> Result<JoinConfig> {
-    let usage = "cells-ctl join --server <url> --token <token> --region <r> --pool <p> [--output <dir>] [--zone <z>] [--hostname <name>] [--wireguard-pubkey <b64>] [--dry-run] [--allow-insecure-local]";
+    let usage = "cells-ctl join --server <url> --token <token> --region <r> --pool <p> [--output <dir>] [--zone <z>] [--hostname <name>] [--wireguard-pubkey <b64>] [--wg-endpoint <host:port>] [--public-key-b64 <b64>] [--enroll] [--enroll-cert <path> --enroll-key <path>] [--enroll-cacert <path>] [--dry-run] [--allow-insecure-local]";
     let mut server: Option<String> = None;
     let mut token: Option<String> = None;
     let mut region: Option<String> = None;
@@ -674,6 +846,12 @@ pub fn parse_join_args(args: &[OsString]) -> Result<JoinConfig> {
     let mut zone = "a".to_owned();
     let mut hostname: Option<String> = None;
     let mut wireguard_pubkey: Option<String> = None;
+    let mut wg_endpoint: Option<String> = None;
+    let mut public_key_b64: Option<String> = None;
+    let mut enroll_cert: Option<PathBuf> = None;
+    let mut enroll_key: Option<PathBuf> = None;
+    let mut enroll_cacert: Option<PathBuf> = None;
+    let mut enroll = false;
     let mut output: Option<PathBuf> = None;
     let mut dry_run = false;
     let mut allow_insecure_local = false;
@@ -693,6 +871,10 @@ pub fn parse_join_args(args: &[OsString]) -> Result<JoinConfig> {
             return Err(err("duplicate_flag", format!("duplicate flag '{key}'")));
         }
         match key {
+            "--enroll" => {
+                enroll = true;
+                i += 1;
+            }
             "--dry-run" => {
                 dry_run = true;
                 i += 1;
@@ -702,7 +884,8 @@ pub fn parse_join_args(args: &[OsString]) -> Result<JoinConfig> {
                 i += 1;
             }
             "--server" | "--token" | "--region" | "--pool" | "--zone" | "--hostname"
-            | "--wireguard-pubkey" | "--output" => {
+            | "--wireguard-pubkey" | "--wg-endpoint" | "--public-key-b64" | "--enroll-cert"
+            | "--enroll-key" | "--enroll-cacert" | "--output" => {
                 let val = args.get(i + 1).and_then(|s| s.to_str()).ok_or_else(
                     || json!({"error":"missing_flag_value","flag":key,"usage":usage}),
                 )?;
@@ -714,6 +897,11 @@ pub fn parse_join_args(args: &[OsString]) -> Result<JoinConfig> {
                     "--zone" => zone = val.to_owned(),
                     "--hostname" => hostname = Some(val.to_owned()),
                     "--wireguard-pubkey" => wireguard_pubkey = Some(val.to_owned()),
+                    "--wg-endpoint" => wg_endpoint = Some(val.to_owned()),
+                    "--public-key-b64" => public_key_b64 = Some(val.to_owned()),
+                    "--enroll-cert" => enroll_cert = Some(PathBuf::from(val)),
+                    "--enroll-key" => enroll_key = Some(PathBuf::from(val)),
+                    "--enroll-cacert" => enroll_cacert = Some(PathBuf::from(val)),
                     "--output" => output = Some(PathBuf::from(val)),
                     _ => unreachable!(),
                 }
@@ -734,6 +922,13 @@ pub fn parse_join_args(args: &[OsString]) -> Result<JoinConfig> {
     let pool =
         pool.ok_or_else(|| json!({"error":"missing_required_flag","flag":"--pool","usage":usage}))?;
 
+    if enroll_cert.is_some() != enroll_key.is_some() {
+        return Err(err(
+            "invalid_enroll_tls",
+            "--enroll-cert and --enroll-key must be specified together",
+        ));
+    }
+
     Ok(JoinConfig {
         server,
         token,
@@ -742,6 +937,12 @@ pub fn parse_join_args(args: &[OsString]) -> Result<JoinConfig> {
         zone,
         hostname,
         wireguard_pubkey,
+        wg_endpoint,
+        public_key_b64,
+        enroll_cert,
+        enroll_key,
+        enroll_cacert,
+        enroll,
         output,
         dry_run,
         allow_insecure_local,
@@ -759,6 +960,15 @@ fn default_worker_output() -> Result<PathBuf> {
 }
 
 pub fn execute_join(cfg: &JoinConfig, probe: &dyn PreflightProbe, now: u64) -> Result<Value> {
+    execute_join_with_transport(cfg, probe, &CurlEnrollTransport, now)
+}
+
+pub fn execute_join_with_transport(
+    cfg: &JoinConfig,
+    probe: &dyn PreflightProbe,
+    transport: &dyn EnrollTransport,
+    now: u64,
+) -> Result<Value> {
     let server_url = validate_server_url(&cfg.server, cfg.allow_insecure_local)
         .map_err(|e| err("invalid_server_url", e))?;
     if !label(&cfg.region) {
@@ -799,31 +1009,60 @@ pub fn execute_join(cfg: &JoinConfig, probe: &dyn PreflightProbe, now: u64) -> R
         }
         None => None,
     };
+    let wg_endpoint = match &cfg.wg_endpoint {
+        Some(ep) => Some(validate_wg_endpoint(ep).map_err(|e| err("invalid_wg_endpoint", e))?),
+        None => None,
+    };
+    let public_key_b64 = match &cfg.public_key_b64 {
+        Some(pk) => validate_public_key_b64(pk).map_err(|e| err("invalid_public_key_b64", e))?,
+        None => String::new(),
+    };
+    if let Some(p) = &cfg.enroll_cert {
+        validate_cert_file_arg(p, "--enroll-cert")?;
+    }
+    if let Some(p) = &cfg.enroll_key {
+        validate_cert_file_arg(p, "--enroll-key")?;
+    }
+    if let Some(p) = &cfg.enroll_cacert {
+        validate_cert_file_arg(p, "--enroll-cacert")?;
+    }
+    if cfg.enroll_cert.is_some() != cfg.enroll_key.is_some() {
+        return Err(err(
+            "invalid_enroll_tls",
+            "--enroll-cert and --enroll-key must be specified together",
+        ));
+    }
 
-    let parsed = ParsedJoinToken::parse_encoded(&cfg.token, cfg.allow_insecure_local)
-        .map_err(|e| err("invalid_join_token", e))?;
-    parsed
-        .verify_expiry(now)
-        .map_err(|e| err("expired_join_token", e))?;
+    let (token_id, ca_fingerprint) = if is_dynamic_join_token(&cfg.token) {
+        let digest = hex_encode(&Sha256::digest(cfg.token.as_bytes()));
+        (format!("jt_{}", &digest[..32]), format!("sha256:{digest}"))
+    } else {
+        let parsed = ParsedJoinToken::parse_encoded(&cfg.token, cfg.allow_insecure_local)
+            .map_err(|e| err("invalid_join_token", e))?;
+        parsed
+            .verify_expiry(now)
+            .map_err(|e| err("expired_join_token", e))?;
 
-    if parsed.payload.server_url != server_url {
-        return Err(err(
-            "token_server_mismatch",
-            "join token server_url does not match --server",
-        ));
-    }
-    if parsed.payload.region != cfg.region {
-        return Err(err(
-            "token_region_mismatch",
-            "join token region does not match --region",
-        ));
-    }
-    if parsed.payload.pool != cfg.pool {
-        return Err(err(
-            "token_pool_mismatch",
-            "join token pool does not match --pool",
-        ));
-    }
+        if parsed.payload.server_url != server_url {
+            return Err(err(
+                "token_server_mismatch",
+                "join token server_url does not match --server",
+            ));
+        }
+        if parsed.payload.region != cfg.region {
+            return Err(err(
+                "token_region_mismatch",
+                "join token region does not match --region",
+            ));
+        }
+        if parsed.payload.pool != cfg.pool {
+            return Err(err(
+                "token_pool_mismatch",
+                "join token pool does not match --pool",
+            ));
+        }
+        (parsed.payload.token_id, parsed.payload.fingerprint)
+    };
 
     let resolved_output = match (&cfg.output, cfg.dry_run) {
         (Some(dir), _) => {
@@ -856,20 +1095,40 @@ pub fn execute_join(cfg: &JoinConfig, probe: &dyn PreflightProbe, now: u64) -> R
         arch: report.arch.clone(),
         capabilities: report.capabilities.clone(),
         preflight: report.clone(),
-        wireguard_pubkey,
-        token_id: parsed.payload.token_id.clone(),
+        wireguard_pubkey: wireguard_pubkey.clone(),
+        token_id,
     };
 
     let approval_endpoint = format!("POST /v1/admin/hosts/{host}/approve");
+    let enroll_endpoint = format!("{server_url}/v1/admin/hosts/enroll");
+    let enroll_payload = json!({
+        "token": cfg.token,
+        "host": host,
+        "region": cfg.region,
+        "zone": cfg.zone,
+        "pool": cfg.pool,
+        "arch": report.arch,
+        "runtimes": report.capabilities,
+        "public_key_b64": public_key_b64,
+        "wg_public_key": wireguard_pubkey,
+        "wg_endpoint": wg_endpoint,
+        "capabilities": report.to_json(),
+    });
+
     if cfg.dry_run {
-        return Ok(json!({
+        let mut response = json!({
             "status": "dry_run",
             "server_url": server_url,
             "approval_endpoint": approval_endpoint,
             "enrollment_request": enrollment.to_json(),
             "preflight": report.to_json(),
             "written_files": [],
-        }));
+        });
+        if cfg.enroll {
+            response["enroll"] = json!(true);
+            response["enroll_endpoint"] = json!(enroll_endpoint);
+        }
+        return Ok(response);
     }
 
     let out_dir = resolved_output.expect("non-dry-run join always resolves output directory");
@@ -877,7 +1136,7 @@ pub fn execute_join(cfg: &JoinConfig, probe: &dyn PreflightProbe, now: u64) -> R
     let systemd_dir = out_dir.join("systemd");
     ensure_private_dir(&systemd_dir)?;
 
-    let worker_doc = templates::worker_json(&server_url, &parsed.payload.fingerprint, &enrollment);
+    let worker_doc = templates::worker_json(&server_url, &ca_fingerprint, &enrollment);
     let worker_bytes = serde_json::to_vec_pretty(&worker_doc)
         .map_err(|e| err("serialization_error", e.to_string()))?;
     write_private_file(&out_dir.join("worker.json"), &worker_bytes)?;
@@ -888,6 +1147,23 @@ pub fn execute_join(cfg: &JoinConfig, probe: &dyn PreflightProbe, now: u64) -> R
         unit_content.as_bytes(),
     )?;
 
+    let written_files = vec!["worker.json", "systemd/cells-worker.service"];
+
+    if cfg.enroll {
+        let enroll_response = transport.post_enroll(cfg, &server_url, &enroll_payload)?;
+        return Ok(json!({
+            "status": "enrolled_pending_approval",
+            "output_dir": out_dir.display().to_string(),
+            "server_url": server_url,
+            "enroll_endpoint": enroll_endpoint,
+            "enroll_response": enroll_response,
+            "approval_endpoint": approval_endpoint,
+            "enrollment_request": enrollment.to_json(),
+            "preflight": report.to_json(),
+            "written_files": written_files,
+        }));
+    }
+
     Ok(json!({
         "status": "pending_approval",
         "output_dir": out_dir.display().to_string(),
@@ -895,7 +1171,7 @@ pub fn execute_join(cfg: &JoinConfig, probe: &dyn PreflightProbe, now: u64) -> R
         "approval_endpoint": approval_endpoint,
         "enrollment_request": enrollment.to_json(),
         "preflight": report.to_json(),
-        "written_files": ["worker.json", "systemd/cells-worker.service"],
+        "written_files": written_files,
     }))
 }
 

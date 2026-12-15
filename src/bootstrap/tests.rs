@@ -1,9 +1,11 @@
 use super::{
-    BootstrapMode, InitConfig, JoinConfig, execute_init, execute_join, parse_init_args,
+    BootstrapMode, EnrollTransport, InitConfig, JoinConfig, build_curl_enroll_args, execute_init,
+    execute_join, execute_join_with_transport, is_dynamic_join_token, parse_init_args,
     parse_join_args,
     preflight::{HostObservation, PreflightProbe, PreflightReport, parse_df_available_gib},
     token::{JoinToken, ParsedJoinToken, hex_encode, hmac_sha256},
-    validate_domain, validate_server_url, validate_wireguard_pubkey,
+    validate_domain, validate_public_key_b64, validate_server_url, validate_wg_endpoint,
+    validate_wireguard_pubkey,
 };
 use base64::{
     Engine,
@@ -398,6 +400,12 @@ fn join_supports_kvm_only_containerd_only_and_dual_runtime() {
         zone: "a".into(),
         hostname: Some("worker-kvm".into()),
         wireguard_pubkey: None,
+        wg_endpoint: None,
+        public_key_b64: None,
+        enroll_cert: None,
+        enroll_key: None,
+        enroll_cacert: None,
+        enroll: false,
         output: Some(tmp_kvm.path().join("out")),
         dry_run: true,
         allow_insecure_local: false,
@@ -456,6 +464,12 @@ fn join_supports_kvm_only_containerd_only_and_dual_runtime() {
         zone: "b".into(),
         hostname: Some("worker-ctd".into()),
         wireguard_pubkey: None,
+        wg_endpoint: None,
+        public_key_b64: None,
+        enroll_cert: None,
+        enroll_key: None,
+        enroll_cacert: None,
+        enroll: false,
         output: Some(tmp_ctd.path().to_path_buf()),
         dry_run: false,
         allow_insecure_local: false,
@@ -482,6 +496,12 @@ fn join_supports_kvm_only_containerd_only_and_dual_runtime() {
         zone: "c".into(),
         hostname: Some("worker-dual".into()),
         wireguard_pubkey: Some(wg_key.clone()),
+        wg_endpoint: None,
+        public_key_b64: None,
+        enroll_cert: None,
+        enroll_key: None,
+        enroll_cacert: None,
+        enroll: false,
         output: Some(tmp_dual.path().to_path_buf()),
         dry_run: false,
         allow_insecure_local: false,
@@ -522,6 +542,12 @@ fn join_fails_when_preflight_requirements_are_unmet() {
         zone: "a".into(),
         hostname: Some("worker-bad".into()),
         wireguard_pubkey: None,
+        wg_endpoint: None,
+        public_key_b64: None,
+        enroll_cert: None,
+        enroll_key: None,
+        enroll_cacert: None,
+        enroll: false,
         output: Some(tmp.path().join("should-not-exist")),
         dry_run: false,
         allow_insecure_local: false,
@@ -582,6 +608,12 @@ fn join_rejects_invalid_urls_expired_tokens_and_mismatches() {
         zone: "a".into(),
         hostname: Some("worker-01".into()),
         wireguard_pubkey: None,
+        wg_endpoint: None,
+        public_key_b64: None,
+        enroll_cert: None,
+        enroll_key: None,
+        enroll_cacert: None,
+        enroll: false,
         output: None,
         dry_run: true,
         allow_insecure_local: allow_local,
@@ -758,5 +790,156 @@ fn validators_and_parsers_handle_edge_cases() {
     .collect();
     let parsed_join = parse_join_args(&join_args).unwrap();
     assert!(parsed_join.dry_run);
+    assert!(!parsed_join.enroll);
     assert!(!parsed_join.allow_insecure_local);
+}
+
+struct MockEnrollTransport {
+    recorded: std::sync::Mutex<Option<(String, Value)>>,
+}
+
+impl EnrollTransport for MockEnrollTransport {
+    fn post_enroll(
+        &self,
+        _cfg: &JoinConfig,
+        server_url: &str,
+        payload: &Value,
+    ) -> Result<Value, Value> {
+        *self.recorded.lock().unwrap() = Some((server_url.to_owned(), payload.clone()));
+        Ok(serde_json::json!({
+            "host": payload["host"],
+            "state": "pending",
+        }))
+    }
+}
+
+#[test]
+fn join_enroll_flags_dynamic_token_and_curl_safety() {
+    let dynamic_token = format!("cells_jt_v1.{}", "a".repeat(64));
+    assert!(is_dynamic_join_token(&dynamic_token));
+    assert!(!is_dynamic_join_token("cells_jt_v1.short"));
+
+    let wg_key = B64_STD.encode([5u8; 32]);
+    let pub_b64 = B64_STD.encode(b"worker-ed25519-spki-public-key");
+    assert!(validate_wg_endpoint("10.10.10.21:51820").is_ok());
+    assert!(validate_wg_endpoint("bad:0").is_err());
+    assert!(validate_public_key_b64(&pub_b64).is_ok());
+    assert!(validate_public_key_b64("").is_err());
+
+    let args: Vec<OsString> = [
+        "--server",
+        "https://cells.example.com:8443",
+        "--token",
+        &dynamic_token,
+        "--region",
+        "homelab",
+        "--zone",
+        "lan",
+        "--pool",
+        "coders",
+        "--hostname",
+        "worker-enroll-01",
+        "--wireguard-pubkey",
+        &wg_key,
+        "--wg-endpoint",
+        "10.10.10.21:51820",
+        "--public-key-b64",
+        &pub_b64,
+        "--enroll",
+        "--enroll-cert",
+        "/etc/bitop-cells/client.crt",
+        "--enroll-key",
+        "/etc/bitop-cells/client.key",
+        "--enroll-cacert",
+        "/etc/bitop-cells/ca.crt",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    let mut cfg = parse_join_args(&args).unwrap();
+    assert!(cfg.enroll);
+    assert_eq!(cfg.wg_endpoint.as_deref(), Some("10.10.10.21:51820"));
+    assert_eq!(cfg.public_key_b64.as_deref(), Some(pub_b64.as_str()));
+
+    // Unpaired --enroll-cert without --enroll-key must fail.
+    let bad_tls_args: Vec<OsString> = [
+        "--server",
+        "https://cells.example.com:8443",
+        "--token",
+        &dynamic_token,
+        "--region",
+        "homelab",
+        "--pool",
+        "coders",
+        "--enroll",
+        "--enroll-cert",
+        "/etc/bitop-cells/client.crt",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    assert_eq!(
+        parse_join_args(&bad_tls_args).unwrap_err()["error"],
+        "invalid_enroll_tls"
+    );
+
+    // Verify curl argv never contains plaintext join token and pins TLS 1.3.
+    let curl_args = build_curl_enroll_args(&cfg, "https://cells.example.com:8443").unwrap();
+    let joined: Vec<String> = curl_args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(joined.contains(&"--tlsv1.3".to_owned()));
+    assert!(joined.contains(&"@-".to_owned()));
+    assert!(joined.iter().all(|arg| !arg.contains(&dynamic_token)));
+
+    // Execute enrollment with injectable mock transport.
+    let tmp = tempfile::tempdir().unwrap();
+    cfg.output = Some(tmp.path().join("worker"));
+    let transport = MockEnrollTransport {
+        recorded: std::sync::Mutex::new(None),
+    };
+    let result =
+        execute_join_with_transport(&cfg, &MockProbe(obs_dual()), &transport, SAMPLE_NOW).unwrap();
+    assert_eq!(result["status"], "enrolled_pending_approval");
+    assert_eq!(result["enroll_response"]["state"], "pending");
+
+    let (recorded_server, payload) = transport.recorded.lock().unwrap().clone().unwrap();
+    assert_eq!(recorded_server, "https://cells.example.com:8443");
+    assert_eq!(payload["token"], dynamic_token);
+    assert_eq!(payload["host"], "worker-enroll-01");
+    assert_eq!(payload["wg_public_key"], wg_key);
+    assert_eq!(payload["wg_endpoint"], "10.10.10.21:51820");
+    assert_eq!(payload["public_key_b64"], pub_b64);
+
+    // Plaintext token must never be persisted to worker.json.
+    let worker_json_text = fs::read_to_string(tmp.path().join("worker/worker.json")).unwrap();
+    assert!(!worker_json_text.contains(&dynamic_token));
+}
+
+#[test]
+fn install_worker_script_passes_bash_syntax_and_hardening_checks() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/install-worker.sh");
+    assert!(script.is_file(), "missing {}", script.display());
+
+    let out = std::process::Command::new("bash")
+        .arg("-n")
+        .arg(&script)
+        .output()
+        .expect("bash must be available to validate install-worker.sh");
+    assert!(
+        out.status.success(),
+        "bash -n failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let text = fs::read_to_string(&script).unwrap();
+    assert!(text.contains("set -euo pipefail"));
+    assert!(text.contains("umask 077"));
+    assert!(text.contains("/dev/kvm"));
+    assert!(text.contains("containerd"));
+    assert!(text.contains("cgroup.controllers"));
+    assert!(text.contains("SHA256SUMS"));
+    assert!(text.contains("--enroll"));
+    assert!(text.contains("cells-worker.service"));
 }
