@@ -1,5 +1,9 @@
 # cells-ctl
 
+For a self-hosted installation, [prepare the controller](https://docs.cells.bitop.dev/docs/operators/installation)
+and [register your first host](https://docs.cells.bitop.dev/docs/operators/hosts).
+Set up the operator link before using fleet commands.
+
 Rust CLI for Bitop Cells. This repository is named **cells-cli**; the binary is
 **cells-ctl**. Clone cells-core, cells-controller and cells-runtime from
 [bitop-cells](https://github.com/bitop-cells) as sibling directories; the
