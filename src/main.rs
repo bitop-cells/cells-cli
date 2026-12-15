@@ -1,4 +1,6 @@
 #[cfg(feature = "management")]
+mod bootstrap;
+#[cfg(feature = "management")]
 mod dev;
 #[cfg(feature = "management")]
 mod fleet;
@@ -63,15 +65,21 @@ fn run() -> Result<Option<Value>, Value> {
     }
     if args.is_empty() || args[0] == "--help" || args[0] == "help" {
         return Ok(Some(
-            json!({"usage":"cells-ctl [--host HOST] [--json] demo [--shell] | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID","development":"terminal ID | upload ID LOCAL NAME | download ID NAME LOCAL | export ID NAME | image capture ID LABEL | image custom | --host OWNER image delete LABEL | template JSON NAME","managed":"overview | events [AFTER_SEQ] | operation HEX_ID | request HEX_ID OP ... | demo --image ubuntu [--shell] | shell ID | hosts | capacity | host inspect|drain|resume HOST | create NAME [OPTIONS] | run NAME [OPTIONS] | image list | snapshot ID NAME | snapshot list | --host HOST snapshot delete NAME | --host HOST clone SNAP NAME | fetch ID PORT | preview ID PORT | preview-app ID PORT | forward ID PORT COUNT","options":"--class nano|micro|small|medium|large --cpu N --memory 1Gi --disk 4Gi --ttl SECONDS --image busybox|ubuntu --network none|private|packages --region R --zone Z --pool P --arch A --trust T","offline":"cells-ctl plan <cell.json|-> <fleet.json> | sim <db> ...","default_host":"~/.config/bitop-cells/host"}),
+            json!({"usage":"cells-ctl [--host HOST] [--json] demo [--shell] | create | list | start ID | status ID | stats ID | exec ID 'command' | stop ID | delete ID","development":"terminal ID | upload ID LOCAL NAME | download ID NAME LOCAL | export ID NAME | image capture ID LABEL | image custom | --host OWNER image delete LABEL | template JSON NAME","managed":"overview | events [AFTER_SEQ] | operation HEX_ID | request HEX_ID OP ... | demo --image ubuntu [--shell] | shell ID | hosts | capacity | host inspect|drain|resume HOST | create NAME [OPTIONS] | run NAME [OPTIONS] | image list | snapshot ID NAME | snapshot list | --host HOST snapshot delete NAME | --host HOST clone SNAP NAME | fetch ID PORT | preview ID PORT | preview-app ID PORT | forward ID PORT COUNT","options":"--class nano|micro|small|medium|large --cpu N --memory 1Gi --disk 4Gi --ttl SECONDS --image busybox|ubuntu --network none|private|packages --region R --zone Z --pool P --arch A --trust T","offline":"cells-ctl plan <cell.json|-> <fleet.json> | sim <db> ... | init --output <dir> --domain <domain> --region <r> --pool <p> [--mode systemd|k8s] [--token-ttl <secs>] | join --server <url> --token <token> --region <r> --pool <p> [--output <dir>] [--dry-run]","default_host":"~/.config/bitop-cells/host"}),
         ));
     }
-    if args[0] == "sim" || args[0] == "plan" {
+    if args[0] == "sim" || args[0] == "plan" || args[0] == "init" || args[0] == "join" {
         if explicit.is_some() {
             return Err(json!({"error":"offline_command_does_not_take_host"}));
         }
         if args[0] == "sim" {
             return sim::run(&args[1..]).map(Some);
+        }
+        if args[0] == "init" {
+            return bootstrap::run_init(&args[1..]).map(Some);
+        }
+        if args[0] == "join" {
+            return bootstrap::run_join(&args[1..]).map(Some);
         }
         return offline_plan(args).map(Some);
     }
